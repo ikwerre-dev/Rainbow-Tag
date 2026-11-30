@@ -43,6 +43,12 @@ jobs:
         working-directory: ios
         run: |
           xcodegen generate
+          # Use whichever iPhone simulator this runner image has.
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime, ds in devices.items() if "iOS" in runtime
+                     for d in ds if d["name"].startswith("iPhone")))')
           xcodebuild -project Flock.xcodeproj -scheme Flock \
-            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -destination "id=$UDID" \
             CODE_SIGNING_ALLOWED=NO test
