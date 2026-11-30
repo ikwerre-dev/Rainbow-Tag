@@ -20,15 +20,16 @@ struct HomeView: View {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 ScrollView {
                     VStack(spacing: 0) {
-                        map
+                        // Until someone joins, it's just the invite: code and QR.
                         if engine.peers.isEmpty {
                             emptyState
                         } else {
+                            map
                             friends(now: context.date)
                         }
                     }
                 }
-                .ignoresSafeArea(edges: .top)
+                .ignoresSafeArea(edges: engine.peers.isEmpty ? [] : .top)
                 .background(Color(.systemGroupedBackground))
             }
             .toolbar(.hidden, for: .navigationBar)
@@ -138,7 +139,7 @@ struct HomeView: View {
         VStack(spacing: 10) {
             Text("Waiting for friends")
                 .font(.title2.bold())
-                .padding(.top, 28)
+                .padding(.top, 12)
             Text("They'll show up here once they join and are nearby or online.")
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
