@@ -135,18 +135,11 @@ struct HomeView: View {
         .padding(.bottom, 120)
     }
 
+    /// Until someone joins: just the invite.
     private var emptyState: some View {
-        VStack(spacing: 10) {
-            Text("Waiting for friends")
-                .font(.title2.bold())
-                .padding(.top, 12)
-            Text("They'll show up here once they join and are nearby or online.")
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-            ShareGroupView()
-        }
-        .padding(.bottom, 100)
+        ShareGroupView()
+            .padding(.top, 8)
+            .padding(.bottom, 100)
     }
 }
 

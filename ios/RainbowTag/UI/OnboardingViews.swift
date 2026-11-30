@@ -130,38 +130,61 @@ struct JoinView: View {
     }
 }
 
-/// The group's code and QR, shown after creating and from the home screen.
+/// The group's code and QR: after creating a group, while waiting for
+/// friends, and from the code button on the map.
 struct ShareGroupView: View {
     @EnvironmentObject var engine: MeshEngine
     var onContinue: (() -> Void)?
+    @State private var copied = false
 
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: 26) {
             if let group = engine.group {
-                Text("Your group")
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
-                Text(spaced(group.code))
-                    .font(.system(size: 52, weight: .bold, design: .rounded).monospacedDigit())
-                    .textSelection(.enabled)
-                QRCodeImage(text: group.joinURL.absoluteString)
-                    .frame(maxWidth: 220)
-                    .padding(18)
-                    .background(.white, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-                    .padding(4)
-                    .background(Rainbow.angular, in: RoundedRectangle(cornerRadius: 32, style: .continuous))
-                Text(group.registered
-                     ? "Friends type the code, or scan the QR."
-                     : "Scan the QR to join. The code starts working once you're online.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                ShareLink(item: group.joinURL) {
-                    Label("Send invite link", systemImage: "square.and.arrow.up")
+                VStack(spacing: 8) {
+                    Text("Invite friends")
+                        .font(.system(.largeTitle, design: .rounded).weight(.bold))
+                    Text("Scan the code, or type the number in Rainbow Tag.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                 }
-                .buttonStyle(SecondaryButtonStyle())
+
+                Button(action: copy) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(group.code.enumerated()), id: \.offset) { _, digit in
+                            Text(String(digit))
+                                .font(.system(size: 30, weight: .bold, design: .rounded))
+                                .frame(width: 50, height: 60)
+                                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Code \(group.code.map(String.init).joined(separator: " ")). Tap to copy")
+
+                QRCodeImage(text: group.joinURL.absoluteString)
+                    .frame(width: 190, height: 190)
+                    .padding(16)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                    .padding(4)
+                    .background(Rainbow.angular, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+                    .shadow(color: Rainbow.colors[4].opacity(0.25), radius: 24, y: 8)
+
+                status(registered: group.registered)
+
+                VStack(spacing: 10) {
+                    ShareLink(item: group.joinURL, message: Text("Join my Rainbow Tag group: \(group.code)")) {
+                        Label("Share invite", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+
+                    Button(action: copy) {
+                        Label(copied ? "Copied" : "Copy code", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                }
             }
-            Spacer()
             if let onContinue {
                 Button("Continue", action: onContinue)
                     .buttonStyle(PrimaryButtonStyle())
@@ -171,8 +194,30 @@ struct ShareGroupView: View {
         .navigationBarBackButtonHidden(onContinue != nil)
     }
 
-    private func spaced(_ code: String) -> String {
-        code.map(String.init).joined(separator: " ")
+    /// Whether typing the code works yet. The QR always does.
+    private func status(registered: Bool) -> some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(registered ? Color.green : Color.orange)
+                .frame(width: 8, height: 8)
+            Text(registered ? "Code ready" : "Offline · the QR still works, the code once you're online")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.primary.opacity(0.06), in: Capsule())
+    }
+
+    private func copy() {
+        guard let code = engine.group?.code else { return }
+        UIPasteboard.general.string = code
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.snappy) { copied = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            withAnimation(.snappy) { copied = false }
+        }
     }
 }
 

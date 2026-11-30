@@ -6,7 +6,8 @@ DEVELOPMENT_TEAM = ABCDE12345
 // Must be unique to you for signing.
 PRODUCT_BUNDLE_IDENTIFIER = com.yourname.rainbowtag
 
-// Your Mac's address on the same Wi-Fi as the phones (System Settings >
-// Wi-Fi > Details), or a deployed server. Note the $() which stops the //
-// being read as a comment.
-RAINBOWTAG_SERVER_URL = http:/$()/192.168.1.20:8080
+// Your Mac on the same network as the phones. Its Bonjour name (System
+// Settings > General > Sharing > Local hostname) keeps working when the
+// network changes; an IP address doesn't. Or a deployed server. Note the
+// $() which stops the // being read as a comment.
+RAINBOWTAG_SERVER_URL = http:/$()/Your-Mac.local:8080

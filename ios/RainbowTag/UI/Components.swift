@@ -24,7 +24,8 @@ struct SecondaryButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 17)
             .foregroundStyle(Color.primary)
-            .background(Color.primary.opacity(0.06), in: Capsule())
+            .background(Color.primary.opacity(0.1), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12)))
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(.snappy(duration: 0.2), value: configuration.isPressed)
     }
