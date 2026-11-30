@@ -1,0 +1,13 @@
+.DS_Store
+.env
+*.log
+
+# Xcode
+xcuserdata/
+DerivedData/
+*.xcuserstate
+build/
+
+# Go
+/server/bin/
+/server/flock-server

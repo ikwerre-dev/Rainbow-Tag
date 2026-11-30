@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: flock
+          POSTGRES_PASSWORD: flock
+          POSTGRES_DB: flock
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U flock"
+          --health-interval 2s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+      - name: Vet and test
+        working-directory: server
+        env:
+          FLOCK_TEST_DATABASE_URL: postgres://flock:flock@localhost:5432/flock?sslmode=disable
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build and test
+        working-directory: ios
+        run: |
+          xcodegen generate
+          xcodebuild -project Flock.xcodeproj -scheme Flock \
+            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            CODE_SIGNING_ALLOWED=NO test
