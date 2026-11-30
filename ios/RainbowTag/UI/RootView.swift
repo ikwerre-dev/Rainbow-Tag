@@ -46,6 +46,10 @@ struct RootView: View {
             }
         }
         .onOpenURL { url in
+            if let hex = FinderLink.memberHex(from: url) {
+                if let id = Data(hex: hex), engine.peer(id) != nil { engine.finderRequest = id }
+                return
+            }
             if engine.group == nil {
                 engine.join(url: url)
                 path = []

@@ -27,6 +27,8 @@ final class MeshEngine: ObservableObject {
     @Published private(set) var internetOn = false
     /// The friend on the finder screen; UWB is only started for them.
     @Published var focus: Data?
+    /// A finder to open, from tapping the Live Activity.
+    @Published var finderRequest: Data?
 
     private let db: Database
     private var table = PeerTable()

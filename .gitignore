@@ -16,3 +16,4 @@ build/
 /ios/RainbowTag.xcodeproj/
 /ios/Config/Local.xcconfig
 /ios/RainbowTag/Info.plist
+/ios/RainbowTagWidgets/Info.plist

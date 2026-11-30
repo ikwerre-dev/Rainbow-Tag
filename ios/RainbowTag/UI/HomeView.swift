@@ -8,9 +8,10 @@ struct HomeView: View {
     @State private var editingProfile = false
     @State private var confirmLeave = false
     @State private var camera: MapCameraPosition = .userLocation(fallback: .automatic)
+    @State private var path: [Data] = []
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             Group {
                 if engine.peers.isEmpty {
                     emptyState
@@ -48,6 +49,13 @@ struct HomeView: View {
             }
             .sheet(isPresented: $editingProfile) {
                 EditProfileView()
+            }
+            .onChange(of: engine.finderRequest, initial: true) { _, id in
+                guard let id else { return }
+                engine.finderRequest = nil
+                sharing = false
+                editingProfile = false
+                if path.last != id { path = [id] }
             }
             .confirmationDialog("Leave this group?", isPresented: $confirmLeave, titleVisibility: .visible) {
                 Button("Leave group", role: .destructive) { engine.leaveGroup() }

@@ -14,6 +14,9 @@ targets:
     platform: iOS
     sources:
       - RainbowTag
+      - Shared
+    dependencies:
+      - target: RainbowTagWidgets
     configFiles:
       Debug: Config/Base.xcconfig
       Release: Config/Base.xcconfig
@@ -32,6 +35,7 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIBackgroundModes: [bluetooth-central, bluetooth-peripheral, location]
         RainbowTagServerURL: $(RAINBOWTAG_SERVER_URL)
+        NSSupportsLiveActivities: true
         NSBluetoothAlwaysUsageDescription: Rainbow Tag uses Bluetooth to find friends nearby and pass their positions along, even without signal.
         NSLocationWhenInUseUsageDescription: Rainbow Tag shares your position with your group so they can find you.
         NSLocationAlwaysAndWhenInUseUsageDescription: Allow "Always" so your group can still find you while your phone is in your pocket.
@@ -43,6 +47,27 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: rainbowtag.join
             CFBundleURLSchemes: [rainbowtag]
+  RainbowTagWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - RainbowTagWidgets
+      - Shared
+    configFiles:
+      Debug: Config/Base.xcconfig
+      Release: Config/Base.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(inherited).widgets
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: RainbowTagWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: Rainbow Tag
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
   RainbowTagTests:
     type: bundle.unit-test
     platform: iOS
