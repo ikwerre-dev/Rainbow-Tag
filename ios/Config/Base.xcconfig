@@ -1,0 +1,12 @@
+// Shared build settings. Put your own team, bundle ID and server address in
+// Config/Local.xcconfig (copy Local.xcconfig.example). That file is not
+// committed.
+
+PRODUCT_BUNDLE_IDENTIFIER = app.flock.ios
+CODE_SIGN_STYLE = Automatic
+
+// The relay server. `localhost` works in the Simulator. On a real phone use
+// your Mac's LAN address or a deployed server.
+FLOCK_SERVER_URL = http:/$()/localhost:8080
+
+#include? "Local.xcconfig"

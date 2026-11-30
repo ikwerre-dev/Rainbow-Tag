@@ -1,0 +1,12 @@
+// Copy to Local.xcconfig and fill in. Local.xcconfig is git-ignored.
+
+// Your Apple Developer team ID (Xcode > Settings > Accounts).
+DEVELOPMENT_TEAM = ABCDE12345
+
+// Must be unique to you for signing.
+PRODUCT_BUNDLE_IDENTIFIER = com.yourname.flock
+
+// Your Mac's address on the same Wi-Fi as the phones (System Settings >
+// Wi-Fi > Details), or a deployed server. Note the $() which stops the //
+// being read as a comment.
+FLOCK_SERVER_URL = http:/$()/192.168.1.20:8080
