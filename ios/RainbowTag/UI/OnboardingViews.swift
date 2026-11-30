@@ -168,9 +168,13 @@ struct ShareGroupView: View {
                     .background(.white, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
                     .padding(4)
                     .background(Rainbow.angular, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
-                    .shadow(color: Rainbow.colors[4].opacity(0.25), radius: 24, y: 8)
 
-                status(registered: group.registered)
+                if !group.registered {
+                    Text("Offline: the QR works, the code once you're online.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
 
                 VStack(spacing: 10) {
                     ShareLink(item: group.joinURL, message: Text("Join my Rainbow Tag group: \(group.code)")) {
@@ -192,22 +196,6 @@ struct ShareGroupView: View {
         }
         .padding(24)
         .navigationBarBackButtonHidden(onContinue != nil)
-    }
-
-    /// Whether typing the code works yet. The QR always does.
-    private func status(registered: Bool) -> some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(registered ? Color.green : Color.orange)
-                .frame(width: 8, height: 8)
-            Text(registered ? "Code ready" : "Offline · the QR still works, the code once you're online")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.leading)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color.primary.opacity(0.06), in: Capsule())
     }
 
     private func copy() {
