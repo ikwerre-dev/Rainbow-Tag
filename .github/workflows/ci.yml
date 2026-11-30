@@ -12,12 +12,12 @@ jobs:
       postgres:
         image: postgres:17-alpine
         env:
-          POSTGRES_USER: flock
-          POSTGRES_PASSWORD: flock
-          POSTGRES_DB: flock
+          POSTGRES_USER: rainbowtag
+          POSTGRES_PASSWORD: rainbowtag
+          POSTGRES_DB: rainbowtag
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U flock"
+          --health-cmd "pg_isready -U rainbowtag"
           --health-interval 2s
           --health-retries 20
     steps:
@@ -28,7 +28,7 @@ jobs:
       - name: Vet and test
         working-directory: server
         env:
-          FLOCK_TEST_DATABASE_URL: postgres://flock:flock@localhost:5432/flock?sslmode=disable
+          RAINBOWTAG_TEST_DATABASE_URL: postgres://rainbowtag:rainbowtag@localhost:5432/rainbowtag?sslmode=disable
         run: |
           go vet ./...
           go test -count=1 ./...
@@ -49,6 +49,6 @@ jobs:
           devices = json.load(sys.stdin)["devices"]
           print(next(d["udid"] for runtime, ds in devices.items() if "iOS" in runtime
                      for d in ds if d["name"].startswith("iPhone")))')
-          xcodebuild -project Flock.xcodeproj -scheme Flock \
+          xcodebuild -project RainbowTag.xcodeproj -scheme RainbowTag \
             -destination "id=$UDID" \
             CODE_SIGNING_ALLOWED=NO test

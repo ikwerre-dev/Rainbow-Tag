@@ -1,5 +1,5 @@
 import XCTest
-@testable import Flock
+@testable import RainbowTag
 
 final class RecordTests: XCTestCase {
     let member = Data([1, 2, 3, 4, 5, 6, 7, 8])
@@ -73,8 +73,8 @@ final class RecordTests: XCTestCase {
     }
 
     func testJoinURLRoundTrip() throws {
-        let group = FlockGroup.create()
-        let parsed = try XCTUnwrap(FlockGroup(joinURL: group.joinURL))
+        let group = TagGroup.create()
+        let parsed = try XCTUnwrap(TagGroup(joinURL: group.joinURL))
         XCTAssertEqual(parsed.id, group.id)
         XCTAssertEqual(parsed.code, group.code)
         XCTAssertEqual(parsed.key, group.key)
@@ -85,7 +85,7 @@ final class RecordTests: XCTestCase {
         let keys = GroupKeys(raw: Data(repeating: 7, count: 32))
         XCTAssertEqual(
             keys.wsToken(groupID: "6e3f1a40-7c2b-4d8e-9f51-2b7a9c0d4e10"),
-            "e6f6494d10b1b78f4cb979c31251664c24d78537ccc02ba4610b340a94b7d05c"
+            "2d2907693c1c9bb84a4fff0d190f4a871c6cd9358bf5b3695099bff9ad221343"
         )
     }
 }
@@ -147,7 +147,7 @@ final class PeerTableTests: XCTestCase {
 
 final class DatabaseTests: XCTestCase {
     func testSettingsAndPeersSurviveReopen() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("flock-\(UUID().uuidString).sqlite")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("rainbowtag-\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: url) }
 
         let keys = GroupKeys(raw: Data.random(32))

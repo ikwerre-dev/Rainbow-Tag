@@ -8,7 +8,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
 
     private let manager = CLLocationManager()
     private var wanted = false
-    private static let askedAlwaysKey = "flock.askedAlways"
+    private static let askedAlwaysKey = "rainbowtag.askedAlways"
 
     override init() {
         super.init()

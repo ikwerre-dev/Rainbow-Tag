@@ -23,9 +23,9 @@ version byte.
 
 ```
 ios/project.yml        XcodeGen spec; regenerate with `make ios-project`
-ios/Flock/Engine       mesh engine: Bluetooth, location, server sync, UWB
-ios/Flock/Storage      SQLite
-ios/Flock/UI           SwiftUI screens
+ios/RainbowTag/Engine       mesh engine: Bluetooth, location, server sync, UWB
+ios/RainbowTag/Storage      SQLite
+ios/RainbowTag/UI           SwiftUI screens
 server/cmd             server entry point
 server/internal/api    HTTP and WebSocket handlers
 server/internal/store  Postgres and in-memory stores

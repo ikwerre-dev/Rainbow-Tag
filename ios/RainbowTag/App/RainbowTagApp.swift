@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct FlockApp: App {
+struct RainbowTagApp: App {
     @StateObject private var engine = MeshEngine()
 
     var body: some Scene {

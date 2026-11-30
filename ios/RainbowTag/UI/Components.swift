@@ -181,7 +181,7 @@ struct QRScanner: View {
             ContentUnavailableView(
                 "Scanner unavailable",
                 systemImage: "qrcode.viewfinder",
-                description: Text("Point your Camera app at the group's QR code instead. It opens Flock.")
+                description: Text("Point your Camera app at the group's QR code instead. It opens Rainbow Tag.")
             )
         }
     }

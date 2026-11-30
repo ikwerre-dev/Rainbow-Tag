@@ -25,7 +25,7 @@ Needs Xcode 16 or later (Mac App Store) and XcodeGen (`brew install xcodegen`).
 
 ```bash
 make ios-project
-open ios/Flock.xcodeproj
+open ios/RainbowTag.xcodeproj
 ```
 
 Pick an iPhone simulator and press Run (⌘R). Unit tests: ⌘U.
@@ -43,7 +43,7 @@ and the internet path:
 
 1. Copy `ios/Config/Local.xcconfig.example` to `ios/Config/Local.xcconfig`
    and fill in your team ID, a bundle ID of your own, and your Mac's Wi-Fi
-   address for `FLOCK_SERVER_URL` (phones and Mac on the same Wi-Fi).
+   address for `RAINBOWTAG_SERVER_URL` (phones and Mac on the same Wi-Fi).
 2. `make ios-project`, plug in an iPhone, pick it in Xcode, Run.
    First time: enable Developer Mode on the phone (Settings → Privacy &
    Security) and trust your developer certificate.
@@ -53,7 +53,7 @@ and the internet path:
 
 For tests away from your Wi-Fi, deploy the server somewhere with HTTPS
 (`docker compose --profile full up` on a VPS behind a TLS proxy, with
-`TRUST_PROXY=1`) and point `FLOCK_SERVER_URL` at it.
+`TRUST_PROXY=1`) and point `RAINBOWTAG_SERVER_URL` at it.
 
 ## 4. Field tests
 

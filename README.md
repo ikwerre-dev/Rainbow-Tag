@@ -43,8 +43,8 @@ make test       # run server tests
 iPhone app (needs Xcode 16+ and XcodeGen):
 
 ```bash
-make ios-project   # generates ios/Flock.xcodeproj
-open ios/Flock.xcodeproj
+make ios-project   # generates ios/RainbowTag.xcodeproj
+open ios/RainbowTag.xcodeproj
 ```
 
 See [docs/testing.md](docs/testing.md) for testing on real phones, and

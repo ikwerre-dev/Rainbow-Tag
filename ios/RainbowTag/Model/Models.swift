@@ -1,6 +1,6 @@
 import Foundation
 
-struct FlockGroup: Codable, Equatable {
+struct TagGroup: Codable, Equatable {
     var id: String          // lowercase UUID
     var code: String        // five digits
     var key: Data           // 32 bytes
@@ -10,7 +10,7 @@ struct FlockGroup: Codable, Equatable {
 
     var joinURL: URL {
         var c = URLComponents()
-        c.scheme = "flock"
+        c.scheme = "rainbowtag"
         c.host = "join"
         c.queryItems = [
             URLQueryItem(name: "g", value: id),
@@ -20,8 +20,8 @@ struct FlockGroup: Codable, Equatable {
         return c.url!
     }
 
-    static func create() -> FlockGroup {
-        FlockGroup(
+    static func create() -> TagGroup {
+        TagGroup(
             id: UUID().uuidString.lowercased(),
             code: String(format: "%05d", Int.random(in: 0..<100_000)),
             key: Data.random(32),
@@ -29,9 +29,9 @@ struct FlockGroup: Codable, Equatable {
         )
     }
 
-    /// Parses `flock://join?g=…&c=…&k=…`.
+    /// Parses `rainbowtag://join?g=…&c=…&k=…`.
     init?(joinURL url: URL) {
-        guard url.scheme == "flock", url.host == "join",
+        guard url.scheme == "rainbowtag", url.host == "join",
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
               let id = items.first(where: { $0.name == "g" })?.value,
               UUID(uuidString: id) != nil,

@@ -10,7 +10,7 @@ final class Database {
 
     init(url: URL = Database.defaultURL) {
         if sqlite3_open(url.path, &db) != SQLITE_OK {
-            print("Flock: cannot open database at \(url.path)")
+            print("Rainbow Tag: cannot open database at \(url.path)")
         }
         exec("""
             PRAGMA journal_mode = WAL;
@@ -30,7 +30,7 @@ final class Database {
     static var defaultURL: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("flock.sqlite")
+        return dir.appendingPathComponent("rainbowtag.sqlite")
     }
 
     // MARK: Settings
@@ -93,7 +93,7 @@ final class Database {
 
     private func exec(_ sql: String) {
         if sqlite3_exec(db, sql, nil, nil, nil) != SQLITE_OK {
-            print("Flock: SQL error: \(String(cString: sqlite3_errmsg(db)))")
+            print("Rainbow Tag: SQL error: \(String(cString: sqlite3_errmsg(db)))")
         }
     }
 

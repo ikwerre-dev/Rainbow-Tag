@@ -18,7 +18,7 @@ struct Proximity {
 /// member, takes records in from Bluetooth, the mesh and the server, and
 /// passes them on over every path it has.
 final class MeshEngine: ObservableObject {
-    @Published private(set) var group: FlockGroup?
+    @Published private(set) var group: TagGroup?
     @Published private(set) var profile: Profile?
     @Published private(set) var peers: [Peer] = []
     @Published private(set) var myLocation: CLLocation?
@@ -47,7 +47,7 @@ final class MeshEngine: ObservableObject {
 
     init(db: Database = Database()) {
         self.db = db
-        group = db.get(FlockGroup.self, "group")
+        group = db.get(TagGroup.self, "group")
         profile = db.get(Profile.self, "profile")
         memberID = db.get(Data.self, "memberID") ?? Data.random(8)
         seq = db.get(UInt32.self, "seq") ?? 0
@@ -93,8 +93,8 @@ final class MeshEngine: ObservableObject {
     /// Creates a group locally. It works offline straight away (QR code);
     /// the 5-digit code starts working once the server has it.
     @discardableResult
-    func createGroup() -> FlockGroup {
-        let g = FlockGroup.create()
+    func createGroup() -> TagGroup {
+        let g = TagGroup.create()
         setGroup(g)
         registerIfNeeded()
         return g
@@ -106,10 +106,10 @@ final class MeshEngine: ObservableObject {
         setGroup(g)
     }
 
-    /// Handles `flock://join?…` from a scanned QR code or the camera app.
+    /// Handles `rainbowtag://join?…` from a scanned QR code or the camera app.
     @discardableResult
     func join(url: URL) -> Bool {
-        guard let g = FlockGroup(joinURL: url) else { return false }
+        guard let g = TagGroup(joinURL: url) else { return false }
         if g.id != group?.id { setGroup(g) }
         return true
     }
@@ -124,14 +124,14 @@ final class MeshEngine: ObservableObject {
     func leaveGroup() {
         stop()
         group = nil
-        db.set(Optional<FlockGroup>.none, "group")
+        db.set(Optional<TagGroup>.none, "group")
         table.removeAll()
         db.clearPeers()
         deviceToMember.removeAll()
         refresh()
     }
 
-    private func setGroup(_ g: FlockGroup) {
+    private func setGroup(_ g: TagGroup) {
         stop()
         table.removeAll()
         db.clearPeers()

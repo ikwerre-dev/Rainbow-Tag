@@ -15,14 +15,14 @@ A group is created on a phone and has:
 
 Derived values:
 
-- `groupTag` = first 4 bytes of `SHA-256("flock-tag" ‖ key)`. Lets a phone
+- `groupTag` = first 4 bytes of `SHA-256("rainbowtag-tag" ‖ key)`. Lets a phone
   drop Bluetooth frames from other groups without trying to decrypt them.
-- `wsToken` = lowercase hex of `HMAC-SHA256(key, "flock-ws-v1:" ‖ id)`.
+- `wsToken` = lowercase hex of `HMAC-SHA256(key, "rainbowtag-ws-v1:" ‖ id)`.
   Proves to the server that a WebSocket client is a member.
 
 ### Joining
 
-- **QR code** (works offline): `flock://join?g=<id>&c=<code>&k=<base64url key>`
+- **QR code** (works offline): `rainbowtag://join?g=<id>&c=<code>&k=<base64url key>`
 - **5-digit code** (needs internet): `GET /v1/groups/{code}` returns the id
   and key. The server knows the key so it can answer this. Codes expire with
   the group (48 h after creation, extended while the group is used) and

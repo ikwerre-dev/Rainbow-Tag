@@ -8,7 +8,7 @@ struct FinderView: View {
     let memberID: Data
 
     @State private var haptics = ProximityHaptics()
-    @AppStorage("flock.haptics") private var hapticsOn = true
+    @AppStorage("rainbowtag.haptics") private var hapticsOn = true
     @State private var showArrow = false
     @State private var camera: MapCameraPosition = .automatic
 
@@ -142,7 +142,7 @@ struct ArrowView: View {
     let memberID: Data
 
     @State private var haptics = ProximityHaptics()
-    @AppStorage("flock.haptics") private var hapticsOn = true
+    @AppStorage("rainbowtag.haptics") private var hapticsOn = true
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.1)) { context in

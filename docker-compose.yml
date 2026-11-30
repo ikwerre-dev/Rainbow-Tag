@@ -1,23 +1,25 @@
+name: rainbowtag
+
 services:
   db:
     image: postgres:17-alpine
     environment:
-      POSTGRES_USER: flock
-      POSTGRES_PASSWORD: flock
-      POSTGRES_DB: flock
+      POSTGRES_USER: rainbowtag
+      POSTGRES_PASSWORD: rainbowtag
+      POSTGRES_DB: rainbowtag
     ports:
       - "5434:5432"
     volumes:
-      - flock-db:/var/lib/postgresql/data
+      - rainbowtag-db:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U flock"]
+      test: ["CMD-SHELL", "pg_isready -U rainbowtag"]
       interval: 2s
       retries: 20
 
   server:
     build: ./server
     environment:
-      DATABASE_URL: postgres://flock:flock@db:5432/flock?sslmode=disable
+      DATABASE_URL: postgres://rainbowtag:rainbowtag@db:5432/rainbowtag?sslmode=disable
       ADDR: ":8080"
     ports:
       - "8080:8080"
@@ -27,4 +29,4 @@ services:
     profiles: ["full"]
 
 volumes:
-  flock-db:
+  rainbowtag-db:

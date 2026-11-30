@@ -1,4 +1,4 @@
-name: Flock
+name: RainbowTag
 options:
   deploymentTarget:
     iOS: "17.0"
@@ -9,11 +9,11 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
 targets:
-  Flock:
+  RainbowTag:
     type: application
     platform: iOS
     sources:
-      - Flock
+      - RainbowTag
     configFiles:
       Debug: Config/Base.xcconfig
       Release: Config/Base.xcconfig
@@ -23,42 +23,42 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     info:
-      path: Flock/Info.plist
+      path: RainbowTag/Info.plist
       properties:
-        CFBundleDisplayName: Flock
+        CFBundleDisplayName: Rainbow Tag
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIBackgroundModes: [bluetooth-central, bluetooth-peripheral, location]
-        FlockServerURL: $(FLOCK_SERVER_URL)
-        NSBluetoothAlwaysUsageDescription: Flock uses Bluetooth to find friends nearby and pass their positions along, even without signal.
-        NSLocationWhenInUseUsageDescription: Flock shares your position with your group so they can find you.
+        RainbowTagServerURL: $(RAINBOWTAG_SERVER_URL)
+        NSBluetoothAlwaysUsageDescription: Rainbow Tag uses Bluetooth to find friends nearby and pass their positions along, even without signal.
+        NSLocationWhenInUseUsageDescription: Rainbow Tag shares your position with your group so they can find you.
         NSLocationAlwaysAndWhenInUseUsageDescription: Allow "Always" so your group can still find you while your phone is in your pocket.
-        NSCameraUsageDescription: Flock uses the camera to scan a group's QR code.
-        NSNearbyInteractionUsageDescription: Flock uses Ultra Wideband to point you to friends who are close by.
-        NSLocalNetworkUsageDescription: Flock connects to a development server on your network.
+        NSCameraUsageDescription: Rainbow Tag uses the camera to scan a group's QR code.
+        NSNearbyInteractionUsageDescription: Rainbow Tag uses Ultra Wideband to point you to friends who are close by.
+        NSLocalNetworkUsageDescription: Rainbow Tag connects to a development server on your network.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         CFBundleURLTypes:
-          - CFBundleURLName: flock.join
-            CFBundleURLSchemes: [flock]
-  FlockTests:
+          - CFBundleURLName: rainbowtag.join
+            CFBundleURLSchemes: [rainbowtag]
+  RainbowTagTests:
     type: bundle.unit-test
     platform: iOS
     sources:
-      - FlockTests
+      - RainbowTagTests
     dependencies:
-      - target: Flock
+      - target: RainbowTag
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: app.flock.tests
+        PRODUCT_BUNDLE_IDENTIFIER: app.rainbowtag.tests
 schemes:
-  Flock:
+  RainbowTag:
     build:
       targets:
-        Flock: all
-        FlockTests: [test]
+        RainbowTag: all
+        RainbowTagTests: [test]
     test:
-      targets: [FlockTests]
+      targets: [RainbowTagTests]

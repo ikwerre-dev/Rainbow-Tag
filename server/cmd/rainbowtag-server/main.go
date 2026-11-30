@@ -1,4 +1,4 @@
-// Command flock-server relays encrypted Flock records between group members.
+// Command rainbowtag-server relays encrypted Rainbow Tag records between group members.
 package main
 
 import (

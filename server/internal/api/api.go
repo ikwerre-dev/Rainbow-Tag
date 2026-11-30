@@ -1,4 +1,4 @@
-// Package api serves the Flock HTTP and WebSocket endpoints.
+// Package api serves the Rainbow Tag HTTP and WebSocket endpoints.
 package api
 
 import (
@@ -114,7 +114,7 @@ func (s *Server) lookupGroup(w http.ResponseWriter, r *http.Request) {
 // WSToken is the token a member presents to open the group's WebSocket.
 func WSToken(key []byte, groupID string) string {
 	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte("flock-ws-v1:" + groupID))
+	mac.Write([]byte("rainbowtag-ws-v1:" + groupID))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 

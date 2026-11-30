@@ -138,9 +138,9 @@ func suite(t *testing.T, s Store) {
 func TestMemory(t *testing.T) { suite(t, NewMemory()) }
 
 func TestPostgres(t *testing.T) {
-	url := os.Getenv("FLOCK_TEST_DATABASE_URL")
+	url := os.Getenv("RAINBOWTAG_TEST_DATABASE_URL")
 	if url == "" {
-		t.Skip("FLOCK_TEST_DATABASE_URL not set; run `make db-up test-db`")
+		t.Skip("RAINBOWTAG_TEST_DATABASE_URL not set; run `make db-up test-db`")
 	}
 	pg, err := NewPostgres(context.Background(), url)
 	if err != nil {

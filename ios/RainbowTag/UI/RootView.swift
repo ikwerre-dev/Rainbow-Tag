@@ -49,7 +49,7 @@ struct RootView: View {
             if engine.group == nil {
                 engine.join(url: url)
                 path = []
-            } else if FlockGroup(joinURL: url)?.id != engine.group?.id {
+            } else if TagGroup(joinURL: url)?.id != engine.group?.id {
                 pendingJoin = url
             }
         }

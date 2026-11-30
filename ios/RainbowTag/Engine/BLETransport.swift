@@ -18,7 +18,7 @@ protocol BLETransportDelegate: AnyObject {
 /// Every phone both advertises (peripheral) and scans (central).
 ///
 /// iOS can't put custom data in an advertisement, so the advertisement only
-/// says "a Flock phone is here". The scanning phone then connects for a few
+/// says "a Rainbow Tag phone is here". The scanning phone then connects for a few
 /// seconds and both sides swap their whole table. See docs/protocol.md.
 final class BLETransport: NSObject {
     static let serviceUUID = CBUUID(string: "6E3F1A40-7C2B-4D8E-9F51-2B7A9C0D4E10")
@@ -58,12 +58,12 @@ final class BLETransport: NSObject {
     func start() {
         if central == nil {
             central = CBCentralManager(delegate: self, queue: nil, options: [
-                CBCentralManagerOptionRestoreIdentifierKey: "flock.central",
+                CBCentralManagerOptionRestoreIdentifierKey: "rainbowtag.central",
             ])
         }
         if peripheralManager == nil {
             peripheralManager = CBPeripheralManager(delegate: self, queue: nil, options: [
-                CBPeripheralManagerOptionRestoreIdentifierKey: "flock.peripheral",
+                CBPeripheralManagerOptionRestoreIdentifierKey: "rainbowtag.peripheral",
             ])
         }
     }

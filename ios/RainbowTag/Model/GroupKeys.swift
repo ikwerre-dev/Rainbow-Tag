@@ -11,12 +11,12 @@ struct GroupKeys {
     init(raw: Data) {
         self.raw = raw
         key = SymmetricKey(data: raw)
-        tag = Data(SHA256.hash(data: Data("flock-tag".utf8) + raw).prefix(4))
+        tag = Data(SHA256.hash(data: Data("rainbowtag-tag".utf8) + raw).prefix(4))
     }
 
     /// Proves group membership to the server's WebSocket endpoint.
     func wsToken(groupID: String) -> String {
-        let mac = HMAC<SHA256>.authenticationCode(for: Data("flock-ws-v1:\(groupID)".utf8), using: key)
+        let mac = HMAC<SHA256>.authenticationCode(for: Data("rainbowtag-ws-v1:\(groupID)".utf8), using: key)
         return Data(mac).hex
     }
 

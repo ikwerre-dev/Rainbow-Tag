@@ -7,7 +7,7 @@ struct WelcomeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Spacer()
-            Text("Flock")
+            Text("Rainbow Tag")
                 .font(.system(size: 56, weight: .bold))
             Text("Find your friends in a crowd.\nWorks without signal.")
                 .font(.title3)
@@ -79,7 +79,7 @@ struct JoinView: View {
                 if let url = URL(string: value), engine.join(url: url) {
                     onJoined()
                 } else {
-                    error = "That QR code isn't a Flock group."
+                    error = "That QR code isn't a Rainbow Tag group."
                 }
             }
             .ignoresSafeArea()

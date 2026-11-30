@@ -22,7 +22,7 @@ final class ServerSync: NSObject, URLSessionWebSocketDelegate {
     let baseURL: URL
     private lazy var session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
     private var task: URLSessionWebSocketTask?
-    private var group: FlockGroup?
+    private var group: TagGroup?
     private var pending: [Data: Envelope] = [:]
     private var connected = false
     private var attempt = 0
@@ -35,7 +35,7 @@ final class ServerSync: NSObject, URLSessionWebSocketDelegate {
     }
 
     static var configuredURL: URL {
-        let value = Bundle.main.object(forInfoDictionaryKey: "FlockServerURL") as? String
+        let value = Bundle.main.object(forInfoDictionaryKey: "RainbowTagServerURL") as? String
         return URL(string: value ?? "") ?? URL(string: "http://localhost:8080")!
     }
 
@@ -48,7 +48,7 @@ final class ServerSync: NSObject, URLSessionWebSocketDelegate {
     }
 
     /// Registers the group and returns the code the server settled on.
-    func register(_ group: FlockGroup) async throws -> String {
+    func register(_ group: TagGroup) async throws -> String {
         var req = URLRequest(url: baseURL.appendingPathComponent("v1/groups"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -59,7 +59,7 @@ final class ServerSync: NSObject, URLSessionWebSocketDelegate {
         return try JSONDecoder().decode(GroupJSON.self, from: data).code
     }
 
-    func lookup(code: String) async throws -> FlockGroup {
+    func lookup(code: String) async throws -> TagGroup {
         var req = URLRequest(url: baseURL.appendingPathComponent("v1/groups/\(code)"))
         req.timeoutInterval = 10
         let data: Data
@@ -79,12 +79,12 @@ final class ServerSync: NSObject, URLSessionWebSocketDelegate {
         guard let id = json.id, let keyString = json.key, let key = Data(base64Encoded: keyString), key.count == 32 else {
             throw JoinError.server
         }
-        return FlockGroup(id: id.lowercased(), code: json.code, key: key, registered: true)
+        return TagGroup(id: id.lowercased(), code: json.code, key: key, registered: true)
     }
 
     // MARK: WebSocket
 
-    func connect(group: FlockGroup) {
+    func connect(group: TagGroup) {
         self.group = group
         startMonitoring()
         open()

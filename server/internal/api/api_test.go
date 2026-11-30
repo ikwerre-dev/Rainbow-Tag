@@ -206,7 +206,7 @@ func TestWebSocketRelay(t *testing.T) {
 // Must match GroupKeys.wsToken in the iOS app (RecordTests).
 func TestWSTokenFixture(t *testing.T) {
 	got := WSToken(bytes.Repeat([]byte{7}, 32), "6e3f1a40-7c2b-4d8e-9f51-2b7a9c0d4e10")
-	if want := "e6f6494d10b1b78f4cb979c31251664c24d78537ccc02ba4610b340a94b7d05c"; got != want {
+	if want := "2d2907693c1c9bb84a4fff0d190f4a871c6cd9358bf5b3695099bff9ad221343"; got != want {
 		t.Fatalf("WSToken = %s, want %s", got, want)
 	}
 }
