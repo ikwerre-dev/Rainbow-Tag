@@ -123,6 +123,7 @@ struct ConversationView: View {
             }
         }
         .safeAreaInset(edge: .bottom) { composer }
+        .toolbar(.hidden, for: .tabBar)
         .navigationTitle(isGroup ? "Everyone" : (peer?.record.name ?? "Chat"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

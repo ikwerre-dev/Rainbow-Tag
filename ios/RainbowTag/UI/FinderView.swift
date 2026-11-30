@@ -21,6 +21,7 @@ struct FinderView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .onAppear {
             engine.setFocus(memberID)
             if hapticsOn { haptics.start() }

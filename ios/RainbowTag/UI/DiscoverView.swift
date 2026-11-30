@@ -71,9 +71,7 @@ struct DiscoverView: View {
                 } label: {
                     Label("Turn on public mode", systemImage: "sparkles")
                 }
-                .buttonStyle(.glassProminent)
-                .controlSize(.large)
-                .tint(.primary)
+                .buttonStyle(PrimaryButtonStyle())
             }
             .padding(20)
             .padding(.bottom, 80)
@@ -302,6 +300,7 @@ struct PublicConversationView: View {
                 draft = ""
             }
         }
+        .toolbar(.hidden, for: .tabBar)
         .navigationTitle(who.name)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
