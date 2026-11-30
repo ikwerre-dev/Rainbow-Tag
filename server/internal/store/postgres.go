@@ -1,0 +1,182 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+//go:embed schema.sql
+var schema string
+
+// Postgres is the production Store.
+type Postgres struct {
+	pool *pgxpool.Pool
+}
+
+func NewPostgres(ctx context.Context, url string) (*Postgres, error) {
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		return nil, err
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("connect to postgres: %w", err)
+	}
+	if _, err := pool.Exec(ctx, schema); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("apply schema: %w", err)
+	}
+	return &Postgres{pool: pool}, nil
+}
+
+func (p *Postgres) Close() { p.pool.Close() }
+
+func (p *Postgres) CreateGroup(ctx context.Context, g Group) (Group, error) {
+	if _, err := p.DeleteExpired(ctx); err != nil {
+		return Group{}, err
+	}
+
+	existing, err := p.GroupByID(ctx, g.ID)
+	switch {
+	case err == nil:
+		if !bytes.Equal(existing.Key, g.Key) {
+			return Group{}, ErrConflict
+		}
+		return existing, nil
+	case !errors.Is(err, ErrNotFound):
+		return Group{}, err
+	}
+
+	code := g.Code
+	if !ValidCode(code) {
+		code = RandomCode()
+	}
+	for attempt := 0; attempt < 50; attempt++ {
+		var out Group
+		err := p.pool.QueryRow(ctx, `
+			INSERT INTO groups (id, code, key, expires_at)
+			VALUES ($1, $2, $3, now() + make_interval(secs => $4))
+			ON CONFLICT DO NOTHING
+			RETURNING id::text, code, key, expires_at`,
+			g.ID, code, g.Key, GroupTTL.Seconds(),
+		).Scan(&out.ID, &out.Code, &out.Key, &out.ExpiresAt)
+		if err == nil {
+			return out, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return Group{}, err
+		}
+		// Either the code is taken, or the same ID was inserted meanwhile.
+		if existing, err := p.GroupByID(ctx, g.ID); err == nil {
+			if !bytes.Equal(existing.Key, g.Key) {
+				return Group{}, ErrConflict
+			}
+			return existing, nil
+		}
+		code = RandomCode()
+	}
+	return Group{}, errors.New("no free join code")
+}
+
+func (p *Postgres) group(ctx context.Context, where string, arg any) (Group, error) {
+	var g Group
+	err := p.pool.QueryRow(ctx, `
+		SELECT id::text, code, key, expires_at FROM groups
+		WHERE `+where+` AND expires_at > now()`, arg,
+	).Scan(&g.ID, &g.Code, &g.Key, &g.ExpiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Group{}, ErrNotFound
+	}
+	return g, err
+}
+
+func (p *Postgres) GroupByCode(ctx context.Context, code string) (Group, error) {
+	return p.group(ctx, "code = $1", code)
+}
+
+func (p *Postgres) GroupByID(ctx context.Context, id string) (Group, error) {
+	return p.group(ctx, "id = $1::uuid", id)
+}
+
+func (p *Postgres) PutRecords(ctx context.Context, groupID string, recs []Record) ([]Record, error) {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	// Lock the group row so concurrent writers count members consistently.
+	var members int
+	err = tx.QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM records WHERE group_id = g.id)
+		FROM groups g WHERE g.id = $1::uuid AND g.expires_at > now()
+		FOR UPDATE`, groupID).Scan(&members)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	var accepted []Record
+	for _, r := range recs {
+		var inserted bool
+		err := tx.QueryRow(ctx, `
+			INSERT INTO records (group_id, member_id, seq, data)
+			SELECT $1::uuid, $2, $3, $4
+			WHERE EXISTS (SELECT 1 FROM records WHERE group_id = $1::uuid AND member_id = $2)
+			   OR $5
+			ON CONFLICT (group_id, member_id) DO UPDATE
+			SET seq = EXCLUDED.seq, data = EXCLUDED.data, updated_at = now()
+			WHERE records.seq < EXCLUDED.seq
+			RETURNING (xmax = 0)`,
+			groupID, r.Member, r.Seq, r.Data, members < MaxMembers,
+		).Scan(&inserted)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if inserted {
+			members++
+		}
+		accepted = append(accepted, r)
+	}
+
+	if len(accepted) > 0 {
+		if _, err := tx.Exec(ctx, `
+			UPDATE groups SET expires_at = greatest(expires_at, now() + make_interval(secs => $2))
+			WHERE id = $1::uuid`, groupID, ActivityTTL.Seconds()); err != nil {
+			return nil, err
+		}
+	}
+	return accepted, tx.Commit(ctx)
+}
+
+func (p *Postgres) Records(ctx context.Context, groupID string) ([]Record, error) {
+	if _, err := p.GroupByID(ctx, groupID); err != nil {
+		return nil, err
+	}
+	rows, err := p.pool.Query(ctx, `
+		SELECT member_id, seq, data FROM records WHERE group_id = $1::uuid`, groupID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Record, error) {
+		var r Record
+		err := row.Scan(&r.Member, &r.Seq, &r.Data)
+		return r, err
+	})
+}
+
+func (p *Postgres) DeleteExpired(ctx context.Context) (int64, error) {
+	tag, err := p.pool.Exec(ctx, `DELETE FROM groups WHERE expires_at <= now()`)
+	return tag.RowsAffected(), err
+}

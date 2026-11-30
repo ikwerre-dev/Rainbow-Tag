@@ -1,0 +1,140 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"sync"
+	"time"
+)
+
+// Memory is an in-memory Store for tests and local experiments.
+type Memory struct {
+	mu      sync.Mutex
+	groups  map[string]*Group // by ID
+	records map[string]map[string]Record
+	Now     func() time.Time
+}
+
+func NewMemory() *Memory {
+	return &Memory{
+		groups:  map[string]*Group{},
+		records: map[string]map[string]Record{},
+		Now:     time.Now,
+	}
+}
+
+func (m *Memory) expireLocked() int64 {
+	var n int64
+	now := m.Now()
+	for id, g := range m.groups {
+		if g.ExpiresAt.Before(now) {
+			delete(m.groups, id)
+			delete(m.records, id)
+			n++
+		}
+	}
+	return n
+}
+
+func (m *Memory) codeTakenLocked(code string) bool {
+	for _, g := range m.groups {
+		if g.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Memory) CreateGroup(_ context.Context, g Group) (Group, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.expireLocked()
+
+	if existing, ok := m.groups[g.ID]; ok {
+		if !bytes.Equal(existing.Key, g.Key) {
+			return Group{}, ErrConflict
+		}
+		return *existing, nil
+	}
+	code := g.Code
+	for i := 0; !ValidCode(code) || m.codeTakenLocked(code); i++ {
+		code = RandomCode()
+		if i > 1000 {
+			return Group{}, ErrConflict
+		}
+	}
+	ng := Group{ID: g.ID, Code: code, Key: append([]byte(nil), g.Key...), ExpiresAt: m.Now().Add(GroupTTL)}
+	m.groups[g.ID] = &ng
+	m.records[g.ID] = map[string]Record{}
+	return ng, nil
+}
+
+func (m *Memory) GroupByCode(_ context.Context, code string) (Group, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.expireLocked()
+	for _, g := range m.groups {
+		if g.Code == code {
+			return *g, nil
+		}
+	}
+	return Group{}, ErrNotFound
+}
+
+func (m *Memory) GroupByID(_ context.Context, id string) (Group, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.expireLocked()
+	if g, ok := m.groups[id]; ok {
+		return *g, nil
+	}
+	return Group{}, ErrNotFound
+}
+
+func (m *Memory) PutRecords(_ context.Context, groupID string, recs []Record) ([]Record, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	g, ok := m.groups[groupID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	table := m.records[groupID]
+	var accepted []Record
+	for _, r := range recs {
+		key := string(r.Member)
+		old, exists := table[key]
+		if exists && old.Seq >= r.Seq {
+			continue
+		}
+		if !exists && len(table) >= MaxMembers {
+			continue
+		}
+		table[key] = r
+		accepted = append(accepted, r)
+	}
+	if len(accepted) > 0 {
+		if min := m.Now().Add(ActivityTTL); g.ExpiresAt.Before(min) {
+			g.ExpiresAt = min
+		}
+	}
+	return accepted, nil
+}
+
+func (m *Memory) Records(_ context.Context, groupID string) ([]Record, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.groups[groupID]; !ok {
+		return nil, ErrNotFound
+	}
+	out := make([]Record, 0, len(m.records[groupID]))
+	for _, r := range m.records[groupID] {
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func (m *Memory) DeleteExpired(context.Context) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.expireLocked(), nil
+}

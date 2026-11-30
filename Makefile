@@ -1,9 +1,9 @@
-DATABASE_URL ?= postgres://flock:flock@localhost:5434/flock?sslmode=disable
+DATABASE_URL ?= postgres://flock:flock@127.0.0.1:5434/flock?sslmode=disable
 
 .PHONY: db-up db-down server test test-db ios-project ios-build
 
 db-up:
-	docker compose up -d db
+	docker compose up -d --wait db
 
 db-down:
 	docker compose down
