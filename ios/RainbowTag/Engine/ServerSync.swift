@@ -18,12 +18,15 @@ enum JoinError: LocalizedError {
 final class ServerSync: NSObject, URLSessionWebSocketDelegate {
     var onRecords: (([Envelope]) -> Void)?
     var onConnected: ((Bool) -> Void)?
+    /// Chat messages as (messageID, sealed), oldest first.
+    var onChat: (([(id: Data, sealed: Data)]) -> Void)?
 
     let baseURL: URL
     private lazy var session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
     private var task: URLSessionWebSocketTask?
     private var group: TagGroup?
     private var pending: [Data: Envelope] = [:]
+    private var pendingChat: [(id: Data, sealed: Data)] = []
     private var connected = false
     private var attempt = 0
     private var reconnect: DispatchWorkItem?
@@ -96,6 +99,7 @@ final class ServerSync: NSObject, URLSessionWebSocketDelegate {
         task?.cancel(with: .normalClosure, reason: nil)
         task = nil
         pending.removeAll()
+        pendingChat.removeAll()
         setConnected(false)
     }
 
@@ -108,15 +112,30 @@ final class ServerSync: NSObject, URLSessionWebSocketDelegate {
         flush()
     }
 
+    /// Queues a chat message; it goes as soon as the socket is open. The
+    /// server echoes it back, which is the delivery receipt.
+    func sendChat(id: Data, sealed: Data) {
+        guard !pendingChat.contains(where: { $0.id == id }) else { return }
+        pendingChat.append((id, sealed))
+        flush()
+    }
+
     private struct WireRecord: Codable {
         var m: String
         var s: UInt32
         var d: String
     }
 
+    private struct WireChat: Codable {
+        var i: String
+        var d: String
+        var t: Int64?
+    }
+
     private struct Message: Codable {
         var type: String
-        var records: [WireRecord]
+        var records: [WireRecord]?
+        var messages: [WireChat]?
     }
 
     private func open() {
@@ -135,14 +154,27 @@ final class ServerSync: NSObject, URLSessionWebSocketDelegate {
     }
 
     private func flush() {
-        guard connected, let task, !pending.isEmpty else { return }
+        guard connected, let task else { return }
+        if !pendingChat.isEmpty {
+            let chat = pendingChat.map { WireChat(i: $0.id.hex, d: $0.sealed.base64EncodedString(), t: nil) }
+            pendingChat.removeAll()
+            for start in stride(from: 0, to: chat.count, by: 16) {
+                let chunk = Array(chat[start..<min(start + 16, chat.count)])
+                guard let data = try? JSONEncoder().encode(Message(type: "say", messages: chunk)),
+                      let text = String(data: data, encoding: .utf8) else { continue }
+                task.send(.string(text)) { [weak self] error in
+                    if error != nil { self?.failed(task) }
+                }
+            }
+        }
+        guard !pending.isEmpty else { return }
         let records = pending.values.map {
             WireRecord(m: $0.memberID.hex, s: $0.seq, d: $0.sealed.base64EncodedString())
         }
         pending.removeAll()
         for start in stride(from: 0, to: records.count, by: 100) {
             let chunk = Array(records[start..<min(start + 100, records.count)])
-            guard let data = try? JSONEncoder().encode(Message(type: "put", records: chunk)),
+            guard let data = try? JSONEncoder().encode(Message(type: "put", records: chunk, messages: nil)),
                   let text = String(data: data, encoding: .utf8) else { continue }
             task.send(.string(text)) { [weak self] error in
                 if error != nil { self?.failed(task) }
@@ -156,14 +188,22 @@ final class ServerSync: NSObject, URLSessionWebSocketDelegate {
             switch result {
             case .success(let message):
                 if case .string(let text) = message,
-                   let msg = try? JSONDecoder().decode(Message.self, from: Data(text.utf8)),
-                   msg.type == "records" {
-                    let envelopes = msg.records.compactMap { r -> Envelope? in
-                        guard let member = Data(hex: r.m), member.count == 8,
-                              let sealed = Data(base64Encoded: r.d) else { return nil }
-                        return Envelope(memberID: member, seq: r.s, sealed: sealed)
+                   let msg = try? JSONDecoder().decode(Message.self, from: Data(text.utf8)) {
+                    if msg.type == "records", let records = msg.records {
+                        let envelopes = records.compactMap { r -> Envelope? in
+                            guard let member = Data(hex: r.m), member.count == 8,
+                                  let sealed = Data(base64Encoded: r.d) else { return nil }
+                            return Envelope(memberID: member, seq: r.s, sealed: sealed)
+                        }
+                        self.onRecords?(envelopes)
+                    } else if msg.type == "chat", let messages = msg.messages {
+                        let chat = messages.compactMap { m -> (id: Data, sealed: Data)? in
+                            guard let id = Data(hex: m.i), id.count == 8,
+                                  let sealed = Data(base64Encoded: m.d) else { return nil }
+                            return (id, sealed)
+                        }
+                        self.onChat?(chat)
                     }
-                    self.onRecords?(envelopes)
                 }
                 self.receive(on: t)
             case .failure:

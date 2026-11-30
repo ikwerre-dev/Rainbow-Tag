@@ -9,10 +9,11 @@ struct PrimaryButtonStyle: ButtonStyle {
         configuration.label
             .font(.body.weight(.semibold))
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
+            .padding(.vertical, 17)
             .foregroundStyle(Color(.systemBackground))
             .background(Color.primary, in: Capsule())
-            .opacity(configuration.isPressed ? 0.7 : 1)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(.snappy(duration: 0.2), value: configuration.isPressed)
     }
 }
 
@@ -21,10 +22,25 @@ struct SecondaryButtonStyle: ButtonStyle {
         configuration.label
             .font(.body.weight(.semibold))
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
+            .padding(.vertical, 17)
             .foregroundStyle(Color.primary)
-            .overlay(Capsule().stroke(Color.primary.opacity(0.2), lineWidth: 1))
-            .opacity(configuration.isPressed ? 0.6 : 1)
+            .background(Color.primary.opacity(0.06), in: Capsule())
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(.snappy(duration: 0.2), value: configuration.isPressed)
+    }
+}
+
+/// A round icon button, like the haptics toggle.
+struct CircleButtonStyle: ButtonStyle {
+    var size: CGFloat = 56
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.title3.weight(.semibold))
+            .frame(width: size, height: size)
+            .background(Color.primary.opacity(0.06), in: Circle())
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .animation(.snappy(duration: 0.2), value: configuration.isPressed)
     }
 }
 
@@ -33,12 +49,95 @@ struct SecondaryButtonStyle: ButtonStyle {
 struct AvatarBubble: View {
     var avatar: Int
     var size: CGFloat = 44
+    /// The rainbow ring; off for the plain picker grid.
+    var ring = true
 
     var body: some View {
         Text(Avatars.emoji(avatar))
-            .font(.system(size: size * 0.55))
+            .font(.system(size: size * 0.52))
             .frame(width: size, height: size)
             .background(Color(.secondarySystemBackground), in: Circle())
+            .overlay {
+                if ring {
+                    Circle()
+                        .strokeBorder(Rainbow.angular, lineWidth: max(2, size * 0.055))
+                }
+            }
+    }
+}
+
+/// The group-chat avatar.
+struct EveryoneBubble: View {
+    var size: CGFloat = 44
+
+    var body: some View {
+        Image(systemName: "person.3.fill")
+            .font(.system(size: size * 0.34, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(Rainbow.diagonal, in: Circle())
+    }
+}
+
+// MARK: Bits
+
+/// Fills with the rainbow as you get closer.
+struct ClosenessBar: View {
+    var meters: Double?
+    var height: CGFloat = 8
+
+    var body: some View {
+        let closeness = Rainbow.closeness(meters: meters)
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.08))
+                Capsule()
+                    .fill(Rainbow.linear)
+                    .frame(width: max(height, geo.size.width * closeness))
+                    .animation(.smooth(duration: 0.6), value: closeness)
+            }
+        }
+        .frame(height: height)
+        .accessibilityLabel("Closeness \(Int(closeness * 100)) percent")
+    }
+}
+
+/// A small label with an icon: "6 m above you", "Walking", "64%".
+struct InfoChip: View {
+    var symbol: String
+    var text: String
+
+    var body: some View {
+        Label(text, systemImage: symbol)
+            .font(.footnote.weight(.medium))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.primary.opacity(0.06), in: Capsule())
+    }
+}
+
+/// The red count on chat buttons.
+struct UnreadBadge: View {
+    var count: Int
+
+    var body: some View {
+        if count > 0 {
+            Text(count > 99 ? "99+" : "\(count)")
+                .font(.caption2.weight(.bold).monospacedDigit())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5)
+                .frame(minWidth: 18, minHeight: 18)
+                .background(Color.red, in: Capsule())
+        }
+    }
+}
+
+extension View {
+    /// A rounded card on the grouped background.
+    func card(padding: CGFloat = 16) -> some View {
+        self
+            .padding(padding)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }
 
@@ -58,8 +157,7 @@ struct TechChips: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .foregroundStyle(on ? Color(.systemBackground) : Color.secondary)
-                    .background(on ? Color.primary : Color.clear, in: Capsule())
-                    .overlay(Capsule().stroke(Color.primary.opacity(on ? 0 : 0.15)))
+                    .background(on ? Color.primary : Color.primary.opacity(0.05), in: Capsule())
                     .opacity(tech == .uwb && !uwbSupported ? 0.4 : 1)
             }
         }

@@ -1,6 +1,6 @@
 import ActivityKit
 import AppIntents
-import Foundation
+import SwiftUI
 
 /// The Live Activity shown while you're finding one friend. Shared by the
 /// app, which starts and updates it, and the widget extension, which draws it.
@@ -25,6 +25,8 @@ struct FinderActivityAttributes: ActivityAttributes {
         /// When their phone last reported.
         var seenAt: Date
         var battery: Int?
+        /// "↑ 6 m", "↓ 3 m"; nil on the same level or unknown.
+        var vertical: String? = nil
     }
 
     var url: URL { FinderLink.url(memberHex: memberHex) }
@@ -33,13 +35,8 @@ struct FinderActivityAttributes: ActivityAttributes {
 extension FinderActivityAttributes.ContentState {
     var isHere: Bool { (meters ?? .infinity) < 2 }
 
-    /// 1 when you're together, falling to 0 at a kilometre (log scale, so
-    /// the last stretch still moves the bar).
-    var closeness: Double {
-        guard let meters else { return 0 }
-        let value = 1 - log10(max(meters, 1)) / 3
-        return min(1, max(0, value))
-    }
+    /// 1 when you're together, falling to 0 at a kilometre.
+    var closeness: Double { Rainbow.closeness(meters: meters) }
 
     /// The number and unit, drawn in different sizes.
     var distanceParts: (value: String, unit: String) {

@@ -45,6 +45,20 @@ A record is one member's latest state. Plaintext layout, little-endian:
 | avatar | u8 | index into the avatar list |
 | nameLength | u8 | ≤ 20 |
 | name | bytes | UTF-8 nickname |
+| altitude | i32 | centimetres above sea level; `INT32_MIN` = unknown |
+| altitudeAccuracy | u16 | centimetres; 65535 = unknown |
+| floor | i8 | building floor from the OS; -128 = unknown |
+| motion | u8 | 0 unknown, 1 still, 2 walking, 3 running, 4 cycling, 5 in a vehicle |
+| chatKey | 32 bytes | X25519 public key for direct messages; all zero = none |
+
+The last five fields were added after the first release. Decoders must
+ignore bytes after the fields they know, and treat a record that ends after
+`name` as having all five unknown.
+
+Altitude comes from the barometer where the phone has one (fused with GPS
+by the OS), otherwise from GPS. Barometric altitude is precise to about a
+metre between phones in the same place, so "one floor up" is reliable
+indoors; GPS altitude alone is only good to 10–20 m.
 
 ## Envelope
 
@@ -63,6 +77,40 @@ relay cannot change them.
 
 **Merge rule:** for each memberID keep the envelope with the highest `seq`
 that decrypts. Ignore anything older than 30 minutes.
+
+## Chat
+
+Messages go to the whole group or to one member. They travel through the
+server only (not over Bluetooth yet).
+
+Keys, with HKDF-SHA256 (32-byte output):
+
+- group messages: `chatKey = HKDF(ikm = group key, salt = "", info = "rainbowtag-chat-v1")`
+- direct messages: `dmKey = HKDF(ikm = X25519(my private key, their chatKey),
+  salt = group id (the lowercase UUID string as UTF-8),
+  info = "rainbowtag-dm-v1" ‖ lower memberID ‖ higher memberID)`, member IDs
+  compared byte by byte. Each member makes a new X25519 key pair per group
+  and publishes the public half in its record. Other members cannot read a
+  direct message even though they hold the group key.
+
+Plaintext, little-endian:
+
+| Field | Type | Notes |
+|---|---|---|
+| version | u8 | `1` |
+| messageID | 8 bytes | random |
+| from | 8 bytes | sender's memberID |
+| to | 8 bytes | recipient's memberID; all zero = the whole group |
+| timestamp | u32 | unix seconds |
+| kind | u8 | `1` = text |
+| textLength | u16 | ≤ 600 |
+| text | bytes | UTF-8 |
+
+Sealed like records: `nonce (12) ‖ ChaCha20-Poly1305(key, nonce, aad = messageID, plaintext) ‖ tag (16)`.
+The messageID travels in the clear next to it so the server can drop
+duplicates. A receiver tries the group key, then the direct-message key of
+each member who published a chatKey, and drops the message if none opens it
+or the messageID inside differs from the one outside.
 
 ## Bluetooth
 
@@ -121,3 +169,18 @@ seq, `d` the base64 `sealed` bytes.
 A phone uploads its own records and every record it received over Bluetooth.
 That is how a phone with signal bridges the local mesh to the rest of the
 group.
+
+Chat on the same WebSocket. `i` is the messageID in hex, `d` the base64
+sealed bytes, `t` the time the server accepted it (unix milliseconds).
+
+```jsonc
+// client → server: at most 16 messages, each sealed ≤ 1024 bytes
+{"type": "say", "messages": [{"i": "0011223344556677", "d": "…"}]}
+// server → client: on connect, the group's last 200 messages from the past
+// 48 h, oldest first; then every newly accepted message, to every member
+// including the sender (that is the sender's delivery receipt)
+{"type": "chat", "messages": [{"i": "…", "d": "…", "t": 1764520000000}]}
+```
+
+The server keeps a message for 48 hours, ignores a messageID it already has,
+and accepts at most 5 messages a second per connection (bursts of 10).

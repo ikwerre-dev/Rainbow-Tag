@@ -40,6 +40,11 @@ struct FinderLiveActivity: Widget {
                     VStack(spacing: 10) {
                         HStack(alignment: .lastTextBaseline) {
                             DistanceText(state: state, size: 34)
+                            if let vertical = state.vertical {
+                                Text(vertical)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.7))
+                            }
                             Spacer()
                             StopButton()
                         }
@@ -95,7 +100,7 @@ private struct LockScreenCard: View {
             HStack(alignment: .lastTextBaseline) {
                 DistanceText(state: state, size: 40)
                 Spacer()
-                Text(state.directionText)
+                Text([state.directionText, state.vertical].compactMap { $0 }.joined(separator: " · "))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white.opacity(0.7))
                     .lineLimit(1)
@@ -113,25 +118,6 @@ private struct LockScreenCard: View {
 }
 
 // MARK: Pieces
-
-enum Rainbow {
-    static let colors: [Color] = [
-        Color(red: 1.00, green: 0.33, blue: 0.40),
-        Color(red: 1.00, green: 0.62, blue: 0.25),
-        Color(red: 1.00, green: 0.86, blue: 0.30),
-        Color(red: 0.36, green: 0.86, blue: 0.52),
-        Color(red: 0.30, green: 0.66, blue: 1.00),
-        Color(red: 0.66, green: 0.45, blue: 1.00),
-    ]
-
-    static var linear: LinearGradient {
-        LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing)
-    }
-
-    static var angular: AngularGradient {
-        AngularGradient(colors: colors + [colors[0]], center: .center)
-    }
-}
 
 /// The friend's emoji inside a rainbow ring.
 private struct AvatarRing: View {
@@ -270,7 +256,8 @@ extension FinderActivityAttributes.ContentState {
     fileprivate static let far = Self(meters: 240, approximate: false, arrow: 35, compass: "northeast",
                                       source: "GPS", sourceSymbol: "location", seenAt: .now, battery: 64)
     fileprivate static let near = Self(meters: 7, approximate: false, arrow: -20, compass: nil,
-                                       source: "Ultra Wideband", sourceSymbol: "scope", seenAt: .now, battery: 64)
+                                       source: "Ultra Wideband", sourceSymbol: "scope", seenAt: .now, battery: 64,
+                                       vertical: "↑ 6 m")
     fileprivate static let here = Self(meters: 1, approximate: false, arrow: 0, compass: nil,
                                        source: "Ultra Wideband", sourceSymbol: "scope", seenAt: .now, battery: 63)
     fileprivate static let waiting = Self(meters: nil, approximate: false, arrow: nil, compass: nil,

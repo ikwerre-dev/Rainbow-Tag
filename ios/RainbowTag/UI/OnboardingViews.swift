@@ -7,8 +7,11 @@ struct WelcomeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Spacer()
+            RainbowRings()
+                .frame(width: 84, height: 84)
+                .padding(.bottom, 28)
             Text("Rainbow Tag")
-                .font(.system(size: 56, weight: .bold))
+                .font(.system(size: 52, weight: .bold, design: .rounded))
             Text("Find your friends in a crowd.\nWorks without signal.")
                 .font(.title3)
                 .foregroundStyle(.secondary)
@@ -40,11 +43,16 @@ struct JoinView: View {
             Text("Enter the code")
                 .font(.largeTitle.bold())
 
-            TextField("00000", text: $code)
-                .font(.system(size: 48, weight: .semibold, design: .monospaced))
+            TextField("", text: $code)
                 .keyboardType(.numberPad)
                 .textContentType(.oneTimeCode)
                 .focused($focused)
+                .foregroundStyle(.clear)
+                .tint(.clear)
+                .frame(height: 72)
+                .overlay { digitBoxes }
+                .contentShape(Rectangle())
+                .onTapGesture { focused = true }
                 .onChange(of: code) { _, new in
                     code = String(new.filter(\.isNumber).prefix(5))
                     error = nil
@@ -86,6 +94,27 @@ struct JoinView: View {
         }
     }
 
+    /// Five boxes; the one being typed in gets the rainbow.
+    private var digitBoxes: some View {
+        HStack(spacing: 10) {
+            ForEach(0..<5, id: \.self) { i in
+                let chars = Array(code)
+                let active = i == chars.count && focused
+                Text(i < chars.count ? String(chars[i]) : "")
+                    .font(.system(size: 34, weight: .bold, design: .rounded))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 68)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Rainbow.angular, lineWidth: active ? 2.5 : 0)
+                    }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
     private func submit() {
         busy = true
         Task {
@@ -113,12 +142,14 @@ struct ShareGroupView: View {
                     .font(.headline)
                     .foregroundStyle(.secondary)
                 Text(spaced(group.code))
-                    .font(.system(size: 52, weight: .bold, design: .monospaced))
+                    .font(.system(size: 52, weight: .bold, design: .rounded).monospacedDigit())
                     .textSelection(.enabled)
                 QRCodeImage(text: group.joinURL.absoluteString)
-                    .frame(maxWidth: 240)
-                    .padding(16)
-                    .background(.white, in: RoundedRectangle(cornerRadius: 20))
+                    .frame(maxWidth: 220)
+                    .padding(18)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                    .padding(4)
+                    .background(Rainbow.angular, in: RoundedRectangle(cornerRadius: 32, style: .continuous))
                 Text(group.registered
                      ? "Friends type the code, or scan the QR."
                      : "Scan the QR to join. The code starts working once you're online.")
@@ -195,8 +226,9 @@ struct AvatarPickerView: View {
                     Button {
                         selected = i
                     } label: {
-                        AvatarBubble(avatar: i, size: 68)
-                            .overlay(Circle().stroke(Color.primary, lineWidth: selected == i ? 3 : 0))
+                        AvatarBubble(avatar: i, size: 68, ring: selected == i)
+                            .scaleEffect(selected == i ? 1.08 : 1)
+                            .animation(.snappy, value: selected)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Avatar \(Avatars.all[i])")

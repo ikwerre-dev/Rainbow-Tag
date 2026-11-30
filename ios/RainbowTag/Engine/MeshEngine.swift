@@ -1,5 +1,6 @@
 import Combine
 import CoreLocation
+import CryptoKit
 import Foundation
 import simd
 import UIKit
@@ -29,6 +30,14 @@ final class MeshEngine: ObservableObject {
     @Published var focus: Data?
     /// A finder to open, from tapping the Live Activity.
     @Published var finderRequest: Data?
+    /// Our height above sea level (barometer, else GPS) and what we're doing.
+    @Published private(set) var myAltitude: (meters: Double, accuracy: Double)?
+    @Published private(set) var myMotion: Motion = .unknown
+    /// Every chat message in this group, oldest first.
+    @Published private(set) var messages: [ChatMessage] = []
+    /// The conversation on screen, so it isn't counted as unread.
+    @Published var openConversation: Data?
+    @Published private var lastRead: [String: UInt32] = [:]
 
     private let db: Database
     private var table = PeerTable()
@@ -36,6 +45,12 @@ final class MeshEngine: ObservableObject {
     private let ble = BLETransport()
     private let server = ServerSync()
     private let uwb = UWBService()
+    private let motion = MotionService()
+    private var chatPrivateKey: Curve25519.KeyAgreement.PrivateKey
+    /// Messages we couldn't open yet: a direct message can arrive before
+    /// the sender's record with their chat key.
+    private var unopened: [Data: Data] = [:]
+    private var barometerAltitude: (meters: Double, accuracy: Double, at: Date)?
     private(set) var memberID: Data
     private var seq: UInt32
     private var ownEnvelope: Envelope?
@@ -54,6 +69,15 @@ final class MeshEngine: ObservableObject {
         memberID = db.get(Data.self, "memberID") ?? Data.random(8)
         seq = db.get(UInt32.self, "seq") ?? 0
         db.set(memberID, "memberID")
+        if let raw = db.get(Data.self, "chatPrivateKey"),
+           let key = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: raw) {
+            chatPrivateKey = key
+        } else {
+            chatPrivateKey = Curve25519.KeyAgreement.PrivateKey()
+            db.set(chatPrivateKey.rawRepresentation, "chatPrivateKey")
+        }
+        messages = db.loadMessages().map(\.0)
+        lastRead = db.get([String: UInt32].self, "lastRead") ?? [:]
 
         if let keys = group?.keys {
             for stored in db.loadPeers() {
@@ -66,7 +90,20 @@ final class MeshEngine: ObservableObject {
         UIDevice.current.isBatteryMonitoringEnabled = true
         ble.delegate = self
         location.onLocation = { [weak self] loc in
-            self?.myLocation = loc
+            guard let self else { return }
+            self.myLocation = loc
+            // GPS height only when the barometer has nothing recent.
+            if loc.verticalAccuracy > 0,
+               self.barometerAltitude.map({ Date().timeIntervalSince($0.at) > 30 }) ?? true {
+                self.myAltitude = (loc.altitude, loc.verticalAccuracy)
+            }
+        }
+        motion.onAltitude = { [weak self] meters, accuracy in
+            self?.barometerAltitude = (meters, accuracy, Date())
+            self?.myAltitude = (meters, accuracy)
+        }
+        motion.onMotion = { [weak self] m in
+            self?.myMotion = m
         }
         location.onHeading = { [weak self] h in
             self?.heading = h
@@ -76,7 +113,13 @@ final class MeshEngine: ObservableObject {
         }
         server.onConnected = { [weak self] on in
             self?.internetOn = on
-            if on { self?.publishOwn() }
+            if on {
+                self?.publishOwn()
+                self?.resendPendingMessages()
+            }
+        }
+        server.onChat = { [weak self] chat in
+            self?.receiveChat(chat)
         }
         uwb.onUpdate = { [weak self] member, distance, direction in
             self?.table.update(member) {
@@ -129,6 +172,7 @@ final class MeshEngine: ObservableObject {
         db.set(Optional<TagGroup>.none, "group")
         table.removeAll()
         db.clearPeers()
+        clearChat()
         deviceToMember.removeAll()
         refresh()
     }
@@ -143,6 +187,9 @@ final class MeshEngine: ObservableObject {
         seq = 0
         db.set(memberID, "memberID")
         db.set(seq, "seq")
+        chatPrivateKey = Curve25519.KeyAgreement.PrivateKey()
+        db.set(chatPrivateKey.rawRepresentation, "chatPrivateKey")
+        clearChat()
         group = g
         db.set(g, "group")
         refresh()
@@ -155,6 +202,7 @@ final class MeshEngine: ObservableObject {
         guard isReady, !running, let group else { return }
         running = true
         location.start()
+        motion.start()
         ble.start()
         server.connect(group: group)
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
@@ -171,6 +219,7 @@ final class MeshEngine: ObservableObject {
         ble.stop()
         server.disconnect()
         location.stop()
+        motion.stop()
         uwb.stopAll()
     }
 
@@ -198,7 +247,12 @@ final class MeshEngine: ObservableObject {
             accuracy: loc?.horizontalAccuracy ?? 0,
             battery: battery >= 0 ? Int(battery * 100) : nil,
             avatar: profile.avatar,
-            name: profile.name
+            name: profile.name,
+            altitude: myAltitude?.meters,
+            altitudeAccuracy: myAltitude?.accuracy,
+            floor: loc?.floor?.level,
+            motion: myMotion,
+            chatKey: chatPrivateKey.publicKey.rawRepresentation
         )
         guard let envelope = try? group.keys.seal(record) else { return }
         ownEnvelope = envelope
@@ -224,6 +278,7 @@ final class MeshEngine: ObservableObject {
         let result = table.merge(record: record, envelope: envelope, hops: hops, via: via)
         guard result == .accepted else { return }
         db.savePeer(.init(envelope: envelope, hops: hops, via: via, receivedAt: Date()))
+        if record.chatKey != nil, !unopened.isEmpty { retryUnopened() }
         // Bridge: anything heard locally goes up to the server too.
         if via != .internet { server.send([envelope]) }
         scheduleRefresh()
@@ -285,6 +340,16 @@ final class MeshEngine: ObservableObject {
     }
 
     var uwbSupported: Bool { UWBService.isSupported }
+
+    /// How far above (positive) or below us they are, in metres, when both
+    /// heights are good enough to say.
+    func heightDifference(to peer: Peer) -> Double? {
+        guard let theirs = peer.record.altitude, let mine = myAltitude else { return nil }
+        // GPS-only heights are too rough to talk about floors.
+        let accuracy = (peer.record.altitudeAccuracy ?? 30) + mine.accuracy
+        guard accuracy <= 25 else { return nil }
+        return theirs - mine.meters
+    }
 
     /// Called when the finder opens, to try UWB on the next Bluetooth sync.
     func setFocus(_ member: Data?) {
@@ -350,5 +415,117 @@ extension MeshEngine: BLETransportDelegate {
     func ble(uwbReply: Data, from device: UUID) {
         guard uwbReply.count > 8 else { return }
         uwb.run(member: Data(uwbReply.prefix(8)), peerToken: Data(uwbReply.dropFirst(8)))
+    }
+}
+
+// MARK: - Chat
+
+extension MeshEngine {
+    /// Group chat and direct messages, through the server.
+    var me: Data { memberID }
+
+    private var chatKeys: ChatKeys? {
+        guard let group else { return nil }
+        return ChatKeys(groupKey: group.key, groupID: group.id, me: memberID, privateKey: chatPrivateKey)
+    }
+
+    func conversation(_ id: Data) -> [ChatMessage] {
+        messages.filter { $0.conversation(me: memberID) == id }
+    }
+
+    func unreadCount(_ id: Data) -> Int {
+        let since = lastRead[id.hex] ?? 0
+        return messages.filter { $0.from != memberID && $0.timestamp > since && $0.conversation(me: memberID) == id }.count
+    }
+
+    var totalUnread: Int {
+        messages.filter { m in
+            m.from != memberID && m.timestamp > (lastRead[m.conversation(me: memberID).hex] ?? 0)
+        }.count
+    }
+
+    func markRead(_ id: Data) {
+        let newest = conversation(id).last?.timestamp ?? 0
+        guard newest > (lastRead[id.hex] ?? 0) else { return }
+        lastRead[id.hex] = newest
+        db.set(lastRead, "lastRead")
+    }
+
+    /// Whether a direct message to them can be sealed yet.
+    func canMessage(_ member: Data) -> Bool {
+        member == ChatMessage.everyone || peer(member)?.record.chatKey != nil
+    }
+
+    func send(_ text: String, to member: Data?) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let keys = chatKeys else { return }
+        let message = ChatMessage(
+            id: Data.random(8), from: memberID, to: member, timestamp: UInt32(Date().timeIntervalSince1970),
+            text: String(decoding: ChatMessage.truncated(text), as: UTF8.self), pending: true
+        )
+        let key: SymmetricKey
+        if let member {
+            guard let theirs = peer(member)?.record.chatKey, let k = keys.direct(with: member, theirKey: theirs) else { return }
+            key = k
+        } else {
+            key = keys.group
+        }
+        guard let sealed = try? keys.seal(message, with: key) else { return }
+        messages.append(message)
+        db.saveMessage(message, sealed: sealed)
+        server.sendChat(id: message.id, sealed: sealed)
+    }
+
+    func resendPendingMessages() {
+        for (message, sealed) in db.loadMessages() where message.pending {
+            if let sealed { server.sendChat(id: message.id, sealed: sealed) }
+        }
+    }
+
+    func receiveChat(_ chat: [(id: Data, sealed: Data)]) {
+        guard let keys = chatKeys else { return }
+        let others = table.peers.compactMapValues(\.record.chatKey)
+        var changed = false
+        for (id, sealed) in chat {
+            if let i = messages.firstIndex(where: { $0.id == id }) {
+                // Our own message came back: delivered.
+                if messages[i].pending {
+                    messages[i].pending = false
+                    db.markSent(id)
+                    changed = true
+                }
+                continue
+            }
+            guard let message = keys.open(id: id, sealed: sealed, chatKeys: others) else {
+                if unopened.count < 200 { unopened[id] = sealed }
+                continue
+            }
+            unopened[id] = nil
+            var m = message
+            m.pending = false
+            messages.append(m)
+            db.saveMessage(m, sealed: nil)
+            if m.from != memberID, m.conversation(me: memberID) == openConversation {
+                markRead(m.conversation(me: memberID))
+            }
+            changed = true
+        }
+        if changed {
+            messages.sort { ($0.timestamp, $0.id.hex) < ($1.timestamp, $1.id.hex) }
+        }
+    }
+
+    fileprivate func retryUnopened() {
+        let pending = unopened.map { (id: $0.key, sealed: $0.value) }
+        receiveChat(pending)
+    }
+
+    fileprivate func clearChat() {
+        messages = []
+        unopened = [:]
+        lastRead = [:]
+        openConversation = nil
+        db.clearMessages()
+        db.set(lastRead, "lastRead")
     }
 }

@@ -9,6 +9,7 @@ struct RainbowTagApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(engine)
+                .environmentObject(liveActivity)
                 .task { liveActivity.attach(engine) }
         }
     }

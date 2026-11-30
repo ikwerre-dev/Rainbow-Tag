@@ -40,6 +40,7 @@ targets:
         NSLocationWhenInUseUsageDescription: Rainbow Tag shares your position with your group so they can find you.
         NSLocationAlwaysAndWhenInUseUsageDescription: Allow "Always" so your group can still find you while your phone is in your pocket.
         NSCameraUsageDescription: Rainbow Tag uses the camera to scan a group's QR code.
+        NSMotionUsageDescription: Rainbow Tag uses the barometer to tell your group which floor you're on, and motion to show if you're walking.
         NSNearbyInteractionUsageDescription: Rainbow Tag uses Ultra Wideband to point you to friends who are close by.
         NSLocalNetworkUsageDescription: Rainbow Tag connects to a development server on your network.
         NSAppTransportSecurity:

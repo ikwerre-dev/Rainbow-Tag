@@ -14,6 +14,14 @@ struct MemberRecord: Equatable {
     var battery: Int?
     var avatar: Int
     var name: String
+    // Added after the first release; older records leave them unknown.
+    /// Metres above sea level (barometer where the phone has one, else GPS).
+    var altitude: Double? = nil
+    var altitudeAccuracy: Double? = nil
+    var floor: Int? = nil
+    var motion: Motion = .unknown
+    /// X25519 public key for direct messages.
+    var chatKey: Data? = nil
 
     var date: Date { Date(timeIntervalSince1970: TimeInterval(timestamp)) }
 
@@ -38,6 +46,16 @@ struct MemberRecord: Equatable {
         let nameBytes = Self.truncatedName(name)
         d.append(UInt8(nameBytes.count))
         d.append(nameBytes)
+
+        if let altitude {
+            d.appendLE(UInt32(bitPattern: Int32(clamping: Int((altitude * 100).rounded()))))
+        } else {
+            d.appendLE(UInt32(bitPattern: Int32.min))
+        }
+        d.appendLE(UInt16(altitudeAccuracy.map { min(max($0 * 100, 0), 65534) } ?? 65535))
+        d.append(UInt8(bitPattern: Int8(clamping: floor ?? -128)))
+        d.append(motion.rawValue)
+        d.append(chatKey?.count == 32 ? chatKey! : Data(count: 32))
         return d
     }
 
@@ -60,7 +78,7 @@ struct MemberRecord: Equatable {
         let lat = Int32(bitPattern: latRaw)
         let lon = Int32(bitPattern: lonRaw)
         let hasFix = lat != Int32.min
-        return MemberRecord(
+        var record = MemberRecord(
             memberID: member,
             seq: seq,
             timestamp: timestamp,
@@ -71,6 +89,20 @@ struct MemberRecord: Equatable {
             avatar: Int(avatar),
             name: String(decoding: nameBytes, as: UTF8.self)
         )
+
+        // Optional trailing fields; anything after them is ignored.
+        if let altRaw = r.read(UInt32.self), let accRaw = r.read(UInt16.self),
+           let floorRaw = r.read(UInt8.self), let motionRaw = r.read(UInt8.self),
+           let key = r.readBytes(32) {
+            let alt = Int32(bitPattern: altRaw)
+            record.altitude = alt == Int32.min ? nil : Double(alt) / 100
+            record.altitudeAccuracy = accRaw == 65535 ? nil : Double(accRaw) / 100
+            let floor = Int8(bitPattern: floorRaw)
+            record.floor = floor == Int8.min ? nil : Int(floor)
+            record.motion = Motion(rawValue: motionRaw) ?? .unknown
+            record.chatKey = key == Data(count: 32) ? nil : key
+        }
+        return record
     }
 
     /// The name as UTF-8, cut at a character boundary to fit the limit.
@@ -82,6 +114,32 @@ struct MemberRecord: Equatable {
             out.append(bytes)
         }
         return out
+    }
+}
+
+/// What a member is doing, from the phone's motion sensors.
+enum Motion: UInt8, Codable {
+    case unknown = 0, still, walking, running, cycling, vehicle
+
+    var label: String? {
+        switch self {
+        case .unknown: nil
+        case .still: "Still"
+        case .walking: "Walking"
+        case .running: "Running"
+        case .cycling: "Cycling"
+        case .vehicle: "In a vehicle"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .unknown, .still: "figure.stand"
+        case .walking: "figure.walk"
+        case .running: "figure.run"
+        case .cycling: "figure.outdoor.cycle"
+        case .vehicle: "car.fill"
+        }
     }
 }
 

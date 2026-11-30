@@ -18,6 +18,16 @@ final class FinderActivityController: ObservableObject {
     private var lastSent: State?
     private var lastSentAt = Date.distantPast
 
+    enum Status: Equatable {
+        case idle
+        case live
+        case stopped          // closed with Stop or swiped away
+        case disabled         // turned off in Settings
+        case failed(String)
+    }
+    /// Shown on the finder screen, so it's clear whether it's running.
+    @Published private(set) var status: Status = .idle
+
     func attach(_ engine: MeshEngine) {
         guard self.engine == nil else { return }
         self.engine = engine
@@ -49,8 +59,11 @@ final class FinderActivityController: ObservableObject {
     }
 
     private func start(_ id: Data) {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled,
-              let engine, let peer = engine.peer(id) else { return }
+        guard let engine, let peer = engine.peer(id) else { return }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            status = .disabled
+            return
+        }
 
         let attributes = FinderActivityAttributes(
             memberHex: id.hex,
@@ -72,8 +85,9 @@ final class FinderActivityController: ObservableObject {
             lastSentAt = Date()
             watchEnd(of: new)
             runLoop()
+            status = .live
         } catch {
-            // Live Activities turned off for the app, or too many running.
+            status = .failed(error.localizedDescription)
         }
     }
 
@@ -89,6 +103,7 @@ final class FinderActivityController: ObservableObject {
         activity = nil
         member = nil
         lastSent = nil
+        status = .idle
     }
 
     /// Notices when the activity goes away from outside the app (Stop button,
@@ -104,6 +119,7 @@ final class FinderActivityController: ObservableObject {
                     self.loop = nil
                     self.activity = nil
                     self.lastSent = nil
+                    self.status = .stopped
                 }
                 return
             }
@@ -133,7 +149,8 @@ final class FinderActivityController: ObservableObject {
     /// Skips updates nobody would notice, to save battery.
     private func changed(from old: State?, to new: State) -> Bool {
         guard let old else { return true }
-        if old.source != new.source || old.isHere != new.isHere || old.compass != new.compass { return true }
+        if old.source != new.source || old.isHere != new.isHere || old.compass != new.compass
+            || old.vertical != new.vertical { return true }
         if (old.meters == nil) != (new.meters == nil) || (old.arrow == nil) != (new.arrow == nil) { return true }
         if let a = old.meters, let b = new.meters, abs(a - b) >= max(1, a * 0.05) { return true }
         if let a = old.arrow, let b = new.arrow {
@@ -174,7 +191,8 @@ final class FinderActivityController: ObservableObject {
             source: sourceName(tech),
             sourceSymbol: tech.symbol,
             seenAt: peer.record.date,
-            battery: peer.record.battery
+            battery: peer.record.battery,
+            vertical: engine.heightDifference(to: peer).flatMap(Height.short)
         )
     }
 

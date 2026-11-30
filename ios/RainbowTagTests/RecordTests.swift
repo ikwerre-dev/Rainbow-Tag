@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import RainbowTag
 
@@ -175,5 +176,99 @@ final class DatabaseTests: XCTestCase {
         XCTAssertNil(db.get(Profile.self, "profile"))
         db.clearPeers()
         XCTAssertTrue(db.loadPeers().isEmpty)
+    }
+}
+
+final class RecordExtensionTests: XCTestCase {
+    let member = Data([1, 2, 3, 4, 5, 6, 7, 8])
+
+    func testHeightMotionAndChatKeyRoundTrip() throws {
+        let key = Data((0..<32).map { UInt8($0) })
+        let r = MemberRecord(
+            memberID: member, seq: 1, timestamp: 1_700_000_000, latitude: 1, longitude: 2, accuracy: 3,
+            battery: 50, avatar: 1, name: "Ada", altitude: 37.25, altitudeAccuracy: 1.5, floor: -2,
+            motion: .walking, chatKey: key
+        )
+        let d = try XCTUnwrap(MemberRecord.decode(r.encoded()))
+        XCTAssertEqual(d.altitude!, 37.25, accuracy: 0.01)
+        XCTAssertEqual(d.altitudeAccuracy!, 1.5, accuracy: 0.01)
+        XCTAssertEqual(d.floor, -2)
+        XCTAssertEqual(d.motion, .walking)
+        XCTAssertEqual(d.chatKey, key)
+    }
+
+    func testOldRecordsStillDecode() throws {
+        let r = MemberRecord(memberID: member, seq: 1, timestamp: 1, latitude: nil, longitude: nil,
+                             accuracy: 0, battery: nil, avatar: 0, name: "Old")
+        // Drop the trailing fields, as a first-release phone would send.
+        let old = r.encoded().dropLast(4 + 2 + 1 + 1 + 32)
+        let d = try XCTUnwrap(MemberRecord.decode(Data(old)))
+        XCTAssertEqual(d.name, "Old")
+        XCTAssertNil(d.altitude)
+        XCTAssertNil(d.chatKey)
+        XCTAssertEqual(d.motion, .unknown)
+    }
+
+    func testUnknownHeightStaysUnknown() throws {
+        let r = MemberRecord(memberID: member, seq: 1, timestamp: 1, latitude: nil, longitude: nil,
+                             accuracy: 0, battery: nil, avatar: 0, name: "X")
+        let d = try XCTUnwrap(MemberRecord.decode(r.encoded()))
+        XCTAssertNil(d.altitude)
+        XCTAssertNil(d.altitudeAccuracy)
+        XCTAssertNil(d.floor)
+    }
+}
+
+final class ChatTests: XCTestCase {
+    let groupKey = Data(repeating: 7, count: 32)
+    let groupID = "6f1c2b9a-8e4d-4f30-92ab-45cd00112233"
+    let a = Data([1, 1, 1, 1, 1, 1, 1, 1])
+    let b = Data([2, 2, 2, 2, 2, 2, 2, 2])
+    let c = Data([3, 3, 3, 3, 3, 3, 3, 3])
+
+    func keys(_ me: Data, _ pk: Curve25519.KeyAgreement.PrivateKey) -> ChatKeys {
+        ChatKeys(groupKey: groupKey, groupID: groupID, me: me, privateKey: pk)
+    }
+
+    func testGroupMessageOpensForEveryone() throws {
+        let ka = keys(a, .init()), kc = keys(c, .init())
+        let m = ChatMessage(id: Data.random(8), from: a, to: nil, timestamp: 5, text: "Meet at the bar 🍹")
+        let sealed = try ka.seal(m, with: ka.group)
+        let opened = try XCTUnwrap(kc.open(id: m.id, sealed: sealed, chatKeys: [:]))
+        XCTAssertEqual(opened.text, "Meet at the bar 🍹")
+        XCTAssertNil(opened.to)
+    }
+
+    func testDirectMessageOnlyOpensForTheTwo() throws {
+        let pa = Curve25519.KeyAgreement.PrivateKey(), pb = Curve25519.KeyAgreement.PrivateKey()
+        let pc = Curve25519.KeyAgreement.PrivateKey()
+        let ka = keys(a, pa), kb = keys(b, pb), kc = keys(c, pc)
+        let pub = [a: pa.publicKey.rawRepresentation, b: pb.publicKey.rawRepresentation,
+                   c: pc.publicKey.rawRepresentation]
+
+        let m = ChatMessage(id: Data.random(8), from: a, to: b, timestamp: 5, text: "psst")
+        let key = try XCTUnwrap(ka.direct(with: b, theirKey: pub[b]!))
+        let sealed = try ka.seal(m, with: key)
+
+        XCTAssertEqual(kb.open(id: m.id, sealed: sealed, chatKeys: pub.filter { $0.key != b })?.text, "psst")
+        XCTAssertEqual(ka.open(id: m.id, sealed: sealed, chatKeys: pub.filter { $0.key != a })?.text, "psst")
+        XCTAssertNil(kc.open(id: m.id, sealed: sealed, chatKeys: pub.filter { $0.key != c }))
+    }
+
+    func testWrongOuterIDIsRejected() throws {
+        let ka = keys(a, .init())
+        let m = ChatMessage(id: Data.random(8), from: a, to: nil, timestamp: 5, text: "hi")
+        let sealed = try ka.seal(m, with: ka.group)
+        XCTAssertNil(ka.open(id: Data.random(8), sealed: sealed, chatKeys: [:]))
+    }
+
+    func testHeightWords() {
+        XCTAssertEqual(Height.long(1), "Same level")
+        XCTAssertEqual(Height.long(6.4), "6 m above you")
+        XCTAssertEqual(Height.long(-9), "9 m below you")
+        XCTAssertEqual(Height.floors(6.4), "about 2 floors up")
+        XCTAssertNil(Height.floors(200))
+        XCTAssertEqual(Height.short(-3), "↓ 3 m")
+        XCTAssertNil(Height.short(1))
     }
 }

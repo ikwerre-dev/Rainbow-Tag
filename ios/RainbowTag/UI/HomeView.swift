@@ -1,6 +1,13 @@
 import MapKit
 import SwiftUI
 
+/// Where the home screen's navigation can go.
+enum Route: Hashable {
+    case finder(Data)
+    case chats
+    case chat(Data)
+}
+
 /// Everyone in the group, on a map and in a list.
 struct HomeView: View {
     @EnvironmentObject var engine: MeshEngine
@@ -8,7 +15,7 @@ struct HomeView: View {
     @State private var editingProfile = false
     @State private var confirmLeave = false
     @State private var camera: MapCameraPosition = .userLocation(fallback: .automatic)
-    @State private var path: [Data] = []
+    @State private var path = NavigationPath()
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -23,10 +30,25 @@ struct HomeView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { StatusDots() }
                 ToolbarItem(placement: .principal) {
-                    Text(engine.group?.code ?? "")
-                        .font(.headline.monospaced())
+                    Button { sharing = true } label: {
+                        HStack(spacing: 6) {
+                            Circle().fill(Rainbow.angular).frame(width: 10, height: 10)
+                            Text(engine.group?.code ?? "")
+                                .font(.headline.monospacedDigit())
+                                .tracking(2)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Group code \(engine.group?.code ?? ""). Invite friends")
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    NavigationLink(value: Route.chats) {
+                        Image(systemName: "bubble.left.and.bubble.right")
+                            .overlay(alignment: .topTrailing) {
+                                UnreadBadge(count: engine.totalUnread).offset(x: 10, y: -8)
+                            }
+                    }
+                    .accessibilityLabel("Chat, \(engine.totalUnread) unread")
                     Menu {
                         Button { sharing = true } label: { Label("Invite friends", systemImage: "qrcode") }
                         Button { editingProfile = true } label: { Label("Edit profile", systemImage: "person.crop.circle") }
@@ -34,18 +56,23 @@ struct HomeView: View {
                             Label("Leave group", systemImage: "rectangle.portrait.and.arrow.right")
                         }
                     } label: {
-                        Image(systemName: "ellipsis.circle")
+                        Image(systemName: "ellipsis")
                     }
                 }
             }
-            .navigationDestination(for: Data.self) { id in
-                FinderView(memberID: id)
+            .navigationDestination(for: Route.self) { route in
+                switch route {
+                case .finder(let id): FinderView(memberID: id)
+                case .chats: ChatListView()
+                case .chat(let id): ConversationView(conversation: id)
+                }
             }
             .sheet(isPresented: $sharing) {
                 NavigationStack {
                     ShareGroupView()
                         .toolbar { Button("Done") { sharing = false } }
                 }
+                .presentationDetents([.large])
             }
             .sheet(isPresented: $editingProfile) {
                 EditProfileView()
@@ -55,7 +82,7 @@ struct HomeView: View {
                 engine.finderRequest = nil
                 sharing = false
                 editingProfile = false
-                if path.last != id { path = [id] }
+                path = NavigationPath([Route.finder(id)])
             }
             .confirmationDialog("Leave this group?", isPresented: $confirmLeave, titleVisibility: .visible) {
                 Button("Leave group", role: .destructive) { engine.leaveGroup() }
@@ -67,42 +94,63 @@ struct HomeView: View {
 
     private var emptyState: some View {
         ScrollView {
-            VStack(spacing: 8) {
+            VStack(spacing: 10) {
+                RainbowRings()
+                    .frame(width: 92, height: 92)
+                    .padding(.top, 32)
                 Text("Waiting for friends")
                     .font(.title2.bold())
-                    .padding(.top, 24)
+                    .padding(.top, 8)
                 Text("They'll show up here once they join and are nearby or online.")
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
+                    .padding(.horizontal, 32)
                 ShareGroupView()
             }
         }
     }
 
     private var everyone: some View {
-        VStack(spacing: 0) {
-            Map(position: $camera) {
-                UserAnnotation()
-                ForEach(engine.peers) { peer in
-                    if let lat = peer.record.latitude, let lon = peer.record.longitude {
-                        Annotation(peer.record.name, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon)) {
-                            AvatarBubble(avatar: peer.record.avatar, size: 34)
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            List {
+                Section {
+                    Map(position: $camera) {
+                        UserAnnotation()
+                        ForEach(engine.peers) { peer in
+                            if let lat = peer.record.latitude, let lon = peer.record.longitude {
+                                Annotation(peer.record.name, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon)) {
+                                    AvatarBubble(avatar: peer.record.avatar, size: 36)
+                                        .shadow(color: .black.opacity(0.2), radius: 4, y: 2)
+                                }
+                            }
                         }
                     }
+                    .mapStyle(.standard(emphasis: .muted, pointsOfInterest: .excludingAll))
+                    .mapControls { }
+                    .frame(height: 240)
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
                 }
-            }
-            .mapStyle(.standard(pointsOfInterest: .excludingAll))
-            .frame(height: 260)
 
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                List(engine.peers) { peer in
-                    NavigationLink(value: peer.id) {
-                        PeerRow(peer: peer, proximity: engine.proximity(to: peer, now: context.date), now: context.date)
+                Section {
+                    ForEach(engine.peers) { peer in
+                        NavigationLink(value: Route.finder(peer.id)) {
+                            PeerRow(peer: peer,
+                                    proximity: engine.proximity(to: peer, now: context.date),
+                                    height: engine.heightDifference(to: peer),
+                                    now: context.date)
+                        }
+                        .listRowSeparator(.hidden)
                     }
+                } header: {
+                    Text("\(engine.peers.count) friend\(engine.peers.count == 1 ? "" : "s")")
+                        .font(.footnote.weight(.semibold))
+                        .textCase(nil)
                 }
-                .listStyle(.plain)
             }
+            .listStyle(.plain)
         }
     }
 }
@@ -110,30 +158,41 @@ struct HomeView: View {
 struct PeerRow: View {
     var peer: Peer
     var proximity: Proximity?
+    var height: Double?
     var now: Date
+
+    private var fresh: Bool { now.timeIntervalSince(peer.record.date) < 120 }
 
     var body: some View {
         HStack(spacing: 14) {
-            AvatarBubble(avatar: peer.record.avatar)
-            VStack(alignment: .leading, spacing: 2) {
+            AvatarBubble(avatar: peer.record.avatar, size: 48)
+                .opacity(fresh ? 1 : 0.5)
+            VStack(alignment: .leading, spacing: 4) {
                 Text(peer.record.name).font(.headline)
-                Text("Seen \(Ago.text(peer.record.date, now: now))")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 2) {
-                if let proximity {
-                    Text((proximity.source == .bluetooth ? "~" : "") + Geo.format(meters: proximity.meters))
-                        .font(.headline.monospacedDigit())
+                HStack(spacing: 6) {
+                    Image(systemName: viaTech.symbol)
+                    if let motion = peer.record.motion.label, fresh {
+                        Text(motion)
+                    } else {
+                        Text("Seen \(Ago.text(peer.record.date, now: now))")
+                    }
+                    if let h = height.flatMap(Height.short) {
+                        Text(h).fontWeight(.semibold)
+                    }
                 }
-                Image(systemName: viaTech.symbol)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("via \(viaTech.rawValue)")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 6) {
+                Text(proximity.map { ($0.source == .bluetooth ? "~" : "") + Geo.format(meters: $0.meters) } ?? "—")
+                    .font(.system(.title3, design: .rounded).weight(.bold).monospacedDigit())
+                ClosenessBar(meters: proximity?.meters, height: 4)
+                    .frame(width: 56)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
     }
 
     private var viaTech: Tech {
@@ -142,6 +201,27 @@ struct PeerRow: View {
         case .mesh: .mesh
         case .internet: .internet
         }
+    }
+}
+
+/// The logo: three rainbow rings.
+struct RainbowRings: View {
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            ZStack {
+                ForEach(0..<3) { i in
+                    Circle()
+                        .strokeBorder(Rainbow.angular, lineWidth: w * 0.07)
+                        .padding(w * 0.16 * CGFloat(i))
+                        .opacity(1 - Double(i) * 0.25)
+                        .rotationEffect(.degrees(Double(i) * 50))
+                }
+                Circle().fill(Color.primary).frame(width: w * 0.14)
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .accessibilityHidden(true)
     }
 }
 
@@ -161,8 +241,9 @@ struct EditProfileView: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
                     ForEach(Avatars.all.indices, id: \.self) { i in
                         Button { avatar = i } label: {
-                            AvatarBubble(avatar: i, size: 60)
-                                .overlay(Circle().stroke(Color.primary, lineWidth: avatar == i ? 3 : 0))
+                            AvatarBubble(avatar: i, size: 60, ring: avatar == i)
+                                .scaleEffect(avatar == i ? 1.08 : 1)
+                                .animation(.snappy, value: avatar)
                         }
                         .buttonStyle(.plain)
                     }
