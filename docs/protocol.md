@@ -1,6 +1,6 @@
 # Protocol
 
-This is the wire format every Flock client speaks. An Android client must
+This is the wire format every Rainbow Tag client speaks. An Android client must
 follow it exactly to join the same groups.
 
 ## Group

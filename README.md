@@ -1,9 +1,9 @@
-# Flock
+# Rainbow Tag
 
 Find your friends at a party, a festival or anywhere crowded, with or without
 signal.
 
-Flock keeps a small group of phones (up to about 20 people) aware of where
+Rainbow Tag keeps a small group of phones (up to about 20 people) aware of where
 everyone is. It uses three paths at once and picks whatever works:
 
 | Path | Used when | What it gives |
