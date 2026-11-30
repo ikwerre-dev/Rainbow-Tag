@@ -55,6 +55,42 @@ For tests away from your Wi-Fi, deploy the server somewhere with HTTPS
 (`docker compose --profile full up` on a VPS behind a TLS proxy, with
 `TRUST_PROXY=1`) and point `RAINBOWTAG_SERVER_URL` at it.
 
+## Fake friends from the terminal
+
+With one phone (or one Simulator) you can still test finding someone:
+`rainbowtag-fake` joins your group by its code, through the server, and
+plays a friend you steer by typing. It reads your phone's position from the
+group and stands where you say, so the finder, the map line and the Live
+Activity all react.
+
+```bash
+make server                       # in one terminal
+make fake CODE=04821 NAME=Ada     # in another; the code is on the app's home screen
+```
+
+Then type, for example:
+
+```
+dist 200      200 m from you
+dir sw        to the southwest (n, ne, e, … or degrees)
+walk 3        walk towards you at 3 m/s ("away" walks off, "stop" stops)
+here          right next to you
+battery 12    low battery
+silent        stop sending; the Live Activity shows "Signal lost" after 2 min
+name Bob      rename; "avatar 7" changes the emoji
+who           everyone in the group
+help          all commands
+```
+
+Run it again in more terminals with other names for more friends. Flags
+set the starting state: `go run ./cmd/rainbowtag-fake -code 04821 -name Ada
+-avatar 3 -dist 80 -dir n -battery 40` (from `server/`).
+
+Limits: it only talks to the server, so the app sees it "via internet" with
+GPS distances. Bluetooth, mesh and UWB can't be faked from a terminal. The
+Simulator has no GPS fix of its own until you set one under **Features →
+Location**; until then, use `at <lat>,<lon>` to place the fake near a spot.
+
 ## 4. Field tests
 
 Use at least 2 iPhones; 3 to test the mesh. For each, note what the

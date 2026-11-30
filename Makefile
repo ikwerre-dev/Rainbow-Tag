@@ -1,6 +1,6 @@
 DATABASE_URL ?= postgres://rainbowtag:rainbowtag@127.0.0.1:5434/rainbowtag?sslmode=disable
 
-.PHONY: db-up db-down server test test-db ios-project ios-build
+.PHONY: db-up db-down server fake test test-db ios-project ios-build
 
 db-up:
 	docker compose up -d --wait db
@@ -10,6 +10,13 @@ db-down:
 
 server:
 	cd server && DATABASE_URL="$(DATABASE_URL)" go run ./cmd/rainbowtag-server
+
+# A fake friend you steer from the terminal: make fake CODE=04821 NAME=Ada
+SERVER_URL ?= http://localhost:8080
+NAME ?= Ada
+fake:
+	@test -n "$(CODE)" || (echo "usage: make fake CODE=04821 [NAME=Ada]"; exit 2)
+	cd server && go run ./cmd/rainbowtag-fake -server "$(SERVER_URL)" -code "$(CODE)" -name "$(NAME)"
 
 # Unit tests (in-memory store).
 test:
