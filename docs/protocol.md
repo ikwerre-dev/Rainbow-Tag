@@ -70,7 +70,7 @@ that decrypts. Ignore anything older than 30 minutes.
 |---|---|
 | Service | `6E3F1A40-7C2B-4D8E-9F51-2B7A9C0D4E10` |
 | Records characteristic (write, notify) | `6E3F1A41-7C2B-4D8E-9F51-2B7A9C0D4E10` |
-| UWB characteristic (write, notify) | `6E3F1A42-7C2B-4D8E-9F51-2B7A9C0D4E10` |
+| UWB characteristic (write, read) | `6E3F1A42-7C2B-4D8E-9F51-2B7A9C0D4E10` |
 
 Every phone advertises the service and scans for it. iOS cannot put custom
 data in an advertisement, so data moves over a short connection:
@@ -93,9 +93,11 @@ addresses rotate). A relayed record is sent with `hops` + 1. Frames with
 `hops` > 8 are dropped.
 
 UWB characteristic: `memberID (8) ‖ NIDiscoveryToken (NSKeyedArchiver)`.
-The scanning phone writes its token; the other phone starts a
-NearbyInteraction session and notifies its own token back. Only used while
-both apps are open.
+The scanning phone writes its token (a long write, since tokens are bigger
+than one packet), then reads the characteristic to get the other phone's
+token. Both start a NearbyInteraction session with the other's token. A phone
+only answers members already in its table. Only used while both apps are
+open, and only for the friend on the finder screen.
 
 ## Server
 
