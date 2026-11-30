@@ -100,8 +100,13 @@ final class Database {
     func saveMessage(_ m: ChatMessage, sealed: Data?) {
         run("INSERT OR REPLACE INTO messages (id, sender, recipient, ts, body, sealed, pending) VALUES (?, ?, ?, ?, ?, ?, ?)", [
             .blob(m.id), .blob(m.from), m.to.map { .blob($0) } ?? .null, .int(Int64(m.timestamp)),
-            .text(m.text), sealed.map { .blob($0) } ?? .null, .int(m.pending ? 1 : 0),
+            .text(m.text), sealed.map { .blob($0) } ?? .null, .int(m.pending ? (m.sentNearby ? 2 : 1) : 0),
         ])
+    }
+
+    /// Handed to a nearby phone; still waiting for the server.
+    func markNearby(_ id: Data) {
+        run("UPDATE messages SET pending = 2 WHERE id = ? AND pending = 1", [.blob(id)])
     }
 
     func markSent(_ id: Data) {
@@ -123,7 +128,8 @@ final class Database {
             let text = sqlite3_column_text(stmt, 4).map { String(cString: $0) } ?? ""
             let sealed = sqlite3_column_type(stmt, 5) == SQLITE_NULL ? nil : columnData(stmt, 5)
             let m = ChatMessage(id: id, from: from, to: to, timestamp: UInt32(clamping: sqlite3_column_int64(stmt, 3)),
-                                text: text, pending: sqlite3_column_int64(stmt, 6) != 0)
+                                text: text, pending: sqlite3_column_int64(stmt, 6) != 0,
+                                sentNearby: sqlite3_column_int64(stmt, 6) == 2)
             out.append((m, sealed))
         }
         return out.reversed()

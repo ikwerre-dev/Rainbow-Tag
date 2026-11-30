@@ -32,7 +32,7 @@ struct ChatListView: View {
             if !engine.internetOn {
                 VStack {
                     Spacer()
-                    Label("Offline. Messages send when you're back online.", systemImage: "wifi.slash")
+                    Label(engine.bluetoothOn ? "No internet. Messages go phone to phone over Bluetooth." : "Offline. Turn on Bluetooth to reach friends nearby.", systemImage: engine.bluetoothOn ? "dot.radiowaves.left.and.right" : "wifi.slash")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .padding()
@@ -254,7 +254,10 @@ private struct MessageBubble: View {
                     .opacity(message.pending ? 0.6 : 1)
                 if showTime || message.pending {
                     HStack(spacing: 4) {
-                        if message.pending {
+                        if message.pending && message.sentNearby {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                            Text("Sent nearby")
+                        } else if message.pending {
                             Image(systemName: "clock")
                             Text("Sending")
                         } else {

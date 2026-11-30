@@ -81,7 +81,8 @@ that decrypts. Ignore anything older than 30 minutes.
 ## Chat
 
 Messages go to the whole group or to one member. They travel through the
-server only (not over Bluetooth yet).
+server and, phone to phone, over Bluetooth (see "Chat over Bluetooth"
+below), so the group can talk with no signal.
 
 Keys, with HKDF-SHA256 (32-byte output):
 
@@ -146,6 +147,35 @@ than one packet), then reads the characteristic to get the other phone's
 token. Both start a NearbyInteraction session with the other's token. A phone
 only answers members already in its table. Only used while both apps are
 open, and only for the friend on the finder screen.
+
+### Chat over Bluetooth
+
+Chat rides the same Records characteristic as records, in its own frame:
+
+```
+0xF2 ‖ hops (u8) ‖ groupTag (4) ‖ messageID (8) ‖ part (u8) ‖ parts (u8) ‖ data
+```
+
+`data` is one slice of the sealed message (the same bytes the server
+carries). A notification between iPhones holds about 180 bytes and a
+message can be about 650, so a message is split into at most 16 parts of
+whatever fits the link, and put back together by messageID. Parts may
+arrive in any order and over several syncs; an unfinished message is
+dropped after 2 minutes. We split instead of capping the length because
+capping would make long messages silently fail only when offline.
+
+Every phone keeps the sealed messages of the last 6 hours (up to 150),
+including direct messages between other members, which it carries without
+being able to read them. On each sync it hands a nearby phone up to the 20
+newest messages that phone doesn't already have, with `hops` + 1, and it
+remembers which phone has which so the next sync is cheap. Frames with
+`hops` > 8 are dropped.
+
+Bridging works both ways: a phone with internet uploads every message it
+hears over Bluetooth (the server ignores ones it already has), and carries
+messages from the server out to nearby phones. A sender sees "Sent nearby"
+once its message has been handed to another phone, and a tick once the
+server has it.
 
 ## Server
 

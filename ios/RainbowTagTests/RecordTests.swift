@@ -272,3 +272,54 @@ final class ChatTests: XCTestCase {
         XCTAssertNil(Height.short(1))
     }
 }
+
+final class ChatFrameTests: XCTestCase {
+    let tag = Data([9, 9, 9, 9])
+    let id = Data([1, 2, 3, 4, 5, 6, 7, 8])
+
+    func testSplitsToFitAndReassemblesInAnyOrder() throws {
+        let sealed = Data((0..<650).map { UInt8($0 % 251) })
+        let frames = ChatFrame.split(id: id, sealed: sealed, hops: 2, groupTag: tag, maxLength: 182)
+        XCTAssertEqual(frames.count, 4)
+        XCTAssertTrue(frames.allSatisfy { $0.bytes.count <= 182 })
+
+        var assembler = ChatAssembler()
+        var result: (id: Data, sealed: Data, hops: UInt8)?
+        for f in frames.reversed() {
+            let parsed = try XCTUnwrap(ChatFrame(bytes: f.bytes))
+            XCTAssertNil(result)
+            result = assembler.add(parsed)
+        }
+        XCTAssertEqual(result?.id, id)
+        XCTAssertEqual(result?.sealed, sealed)
+        XCTAssertEqual(result?.hops, 2)
+    }
+
+    func testDuplicatePartsDontCompleteEarly() {
+        let sealed = Data(repeating: 1, count: 300)
+        let frames = ChatFrame.split(id: id, sealed: sealed, hops: 0, groupTag: tag, maxLength: 182)
+        XCTAssertEqual(frames.count, 2)
+        var a = ChatAssembler()
+        XCTAssertNil(a.add(frames[0]))
+        XCTAssertNil(a.add(frames[0]))
+        XCTAssertEqual(a.add(frames[1])?.sealed, sealed)
+    }
+
+    func testUnfinishedMessagesExpire() {
+        let frames = ChatFrame.split(id: id, sealed: Data(repeating: 1, count: 300), hops: 0, groupTag: tag, maxLength: 182)
+        var a = ChatAssembler()
+        let start = Date()
+        XCTAssertNil(a.add(frames[0], now: start))
+        // The first part is forgotten, so the second alone can't finish it.
+        XCTAssertNil(a.add(frames[1], now: start.addingTimeInterval(ChatAssembler.timeout + 1)))
+    }
+
+    func testRejectsBadFramesAndRecordFrames() {
+        XCTAssertNil(ChatFrame(bytes: Data([0xF2, 0])))
+        // part >= parts
+        XCTAssertNil(ChatFrame(bytes: Data([0xF2, 0]) + tag + id + Data([3, 2, 7])))
+        // a record frame is not a chat frame
+        XCTAssertNil(ChatFrame(bytes: Data([0xF1, 0, 0]) + tag + Data(repeating: 0, count: 40)))
+        XCTAssertTrue(ChatFrame.split(id: id, sealed: Data(count: 2000), hops: 0, groupTag: tag, maxLength: 182).isEmpty)
+    }
+}

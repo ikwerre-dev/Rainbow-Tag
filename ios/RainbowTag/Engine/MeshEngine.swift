@@ -51,6 +51,10 @@ final class MeshEngine: ObservableObject {
     /// the sender's record with their chat key.
     private var unopened: [Data: Data] = [:]
     private var barometerAltitude: (meters: Double, accuracy: Double, at: Date)?
+    /// Recent chat messages, sealed, to pass on over Bluetooth. Includes
+    /// direct messages between others, which we carry but can't read.
+    fileprivate var meshChat: [Data: MeshChat] = [:]
+    fileprivate var chatAssembler = ChatAssembler()
     private(set) var memberID: Data
     private var seq: UInt32
     private var ownEnvelope: Envelope?
@@ -76,7 +80,11 @@ final class MeshEngine: ObservableObject {
             chatPrivateKey = Curve25519.KeyAgreement.PrivateKey()
             db.set(chatPrivateKey.rawRepresentation, "chatPrivateKey")
         }
-        messages = db.loadMessages().map(\.0)
+        let stored = db.loadMessages()
+        messages = stored.map(\.0)
+        for (m, sealed) in stored where m.pending {
+            if let sealed { meshChat[m.id] = MeshChat(sealed: sealed, hops: 0, at: m.date) }
+        }
         lastRead = db.get([String: UInt32].self, "lastRead") ?? [:]
 
         if let keys = group?.keys {
@@ -119,6 +127,7 @@ final class MeshEngine: ObservableObject {
             }
         }
         server.onChat = { [weak self] chat in
+            for (id, sealed) in chat { self?.rememberForMesh(id: id, sealed: sealed, hops: 0, fromServer: true) }
             self?.receiveChat(chat)
         }
         uwb.onUpdate = { [weak self] member, distance, direction in
@@ -474,6 +483,7 @@ extension MeshEngine {
         messages.append(message)
         db.saveMessage(message, sealed: sealed)
         server.sendChat(id: message.id, sealed: sealed)
+        rememberForMesh(id: message.id, sealed: sealed, hops: 0, fromServer: false)
     }
 
     func resendPendingMessages() {
@@ -491,6 +501,7 @@ extension MeshEngine {
                 // Our own message came back: delivered.
                 if messages[i].pending {
                     messages[i].pending = false
+                    messages[i].sentNearby = false
                     db.markSent(id)
                     changed = true
                 }
@@ -523,9 +534,83 @@ extension MeshEngine {
     fileprivate func clearChat() {
         messages = []
         unopened = [:]
+        meshChat = [:]
+        chatAssembler = ChatAssembler()
         lastRead = [:]
         openConversation = nil
         db.clearMessages()
         db.set(lastRead, "lastRead")
+    }
+}
+
+// MARK: - Chat over Bluetooth
+
+/// A sealed chat message we can pass on to nearby phones.
+struct MeshChat {
+    static let maxAge: TimeInterval = 6 * 3600
+    static let maxKept = 150
+    /// Per sync with one phone, to keep the connection short.
+    static let maxPerSync = 20
+
+    var sealed: Data
+    var hops: UInt8
+    var at: Date
+    var fromServer = false
+    /// Phones that gave it to us or already have it from us.
+    var known: Set<UUID> = []
+}
+
+extension MeshEngine {
+    fileprivate func rememberForMesh(id: Data, sealed: Data, hops: UInt8, fromServer: Bool, from device: UUID? = nil) {
+        var entry = meshChat[id] ?? MeshChat(sealed: sealed, hops: hops, at: Date())
+        entry.hops = min(entry.hops, hops)
+        entry.fromServer = entry.fromServer || fromServer
+        if let device { entry.known.insert(device) }
+        meshChat[id] = entry
+
+        if meshChat.count > MeshChat.maxKept {
+            let cutoff = Date().addingTimeInterval(-MeshChat.maxAge)
+            meshChat = meshChat.filter { $0.value.at > cutoff }
+            if meshChat.count > MeshChat.maxKept {
+                let keep = meshChat.sorted { $0.value.at > $1.value.at }.prefix(MeshChat.maxKept)
+                meshChat = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+            }
+        }
+    }
+
+    func bleChatFrames(for device: UUID, maxLength: Int) -> [Data] {
+        guard let group else { return [] }
+        let cutoff = Date().addingTimeInterval(-MeshChat.maxAge)
+        let due = meshChat
+            .filter { $0.value.hops < Frame.maxHops && $0.value.at > cutoff && !$0.value.known.contains(device) }
+            .sorted { $0.value.at > $1.value.at }
+            .prefix(MeshChat.maxPerSync)
+
+        var out: [Data] = []
+        for (id, entry) in due {
+            let frames = ChatFrame.split(id: id, sealed: entry.sealed, hops: entry.hops + 1,
+                                         groupTag: group.keys.tag, maxLength: maxLength)
+            guard !frames.isEmpty else { continue }
+            out += frames.map(\.bytes)
+            meshChat[id]?.known.insert(device)
+            // Our own message, still waiting for the server: say it got out.
+            if let i = messages.firstIndex(where: { $0.id == id }), messages[i].pending, !messages[i].sentNearby {
+                messages[i].sentNearby = true
+                db.markNearby(id)
+            }
+        }
+        return out
+    }
+
+    func ble(receivedChat frame: ChatFrame, from device: UUID) {
+        guard let group, frame.groupTag == group.keys.tag, frame.hops <= Frame.maxHops,
+              let (id, sealed, hops) = chatAssembler.add(frame) else { return }
+        let known = meshChat[id] != nil
+        rememberForMesh(id: id, sealed: sealed, hops: hops, fromServer: false, from: device)
+        guard !known else { return }
+        receiveChat([(id, sealed)])
+        // Bridge: whatever we hear nearby goes up to the server too. It
+        // drops duplicates, so this is safe even if it already has it.
+        server.sendChat(id: id, sealed: sealed)
     }
 }

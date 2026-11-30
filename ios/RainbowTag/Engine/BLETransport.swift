@@ -5,6 +5,9 @@ protocol BLETransportDelegate: AnyObject {
     /// Our own record first, then every record we can relay.
     func bleFramesToSend() -> [Frame]
     func ble(received frame: Frame, from device: UUID)
+    /// Chat messages to hand this device, already split to `maxLength`.
+    func bleChatFrames(for device: UUID, maxLength: Int) -> [Data]
+    func ble(receivedChat frame: ChatFrame, from device: UUID)
     func ble(rssi: Int, from device: UUID)
     func ble(poweredOn: Bool)
     /// Central side: our `memberID ‖ token` if we want UWB with this device.
@@ -203,6 +206,7 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
         peripheral.setNotifyValue(true, for: records)
         let maxLength = peripheral.maximumWriteValueLength(for: .withResponse)
         link.writeQueue = (delegate?.bleFramesToSend() ?? []).map(\.bytes).filter { $0.count <= maxLength }
+            + (delegate?.bleChatFrames(for: peripheral.identifier, maxLength: maxLength) ?? [])
         writeNext(link)
     }
 
@@ -247,6 +251,8 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
                 link.uwbPending = true
                 peripheral.writeValue(request, for: uwb, type: .withResponse)
             }
+        } else if characteristic.uuid == Self.recordsUUID, let chat = ChatFrame(bytes: value) {
+            delegate?.ble(receivedChat: chat, from: id)
         } else if characteristic.uuid == Self.uwbUUID {
             delegate?.ble(uwbReply: value, from: id)
             links[id]?.uwbPending = false
@@ -290,6 +296,9 @@ extension BLETransport: CBPeripheralManagerDelegate {
         for frame in delegate?.bleFramesToSend() ?? [] where frame.bytes.count <= maxLength {
             notifyQueue.append((central, frame.bytes))
         }
+        for data in delegate?.bleChatFrames(for: central.identifier, maxLength: maxLength) ?? [] {
+            notifyQueue.append((central, data))
+        }
         flushNotifications()
     }
 
@@ -331,6 +340,8 @@ extension BLETransport: CBPeripheralManagerDelegate {
             let id = item.central.identifier
             if item.uuid == Self.recordsUUID, let frame = Frame(bytes: item.value) {
                 delegate?.ble(received: frame, from: id)
+            } else if item.uuid == Self.recordsUUID, let chat = ChatFrame(bytes: item.value) {
+                delegate?.ble(receivedChat: chat, from: id)
             } else if item.uuid == Self.uwbUUID {
                 uwbReplies[id] = delegate?.ble(uwbRequest: item.value, from: id)
             }
