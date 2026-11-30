@@ -27,6 +27,7 @@ type Server struct {
 	TrustProxy bool
 
 	hub     *hub
+	pub     *publicHub
 	lookups *rateLimiter
 }
 
@@ -35,6 +36,7 @@ func New(s store.Store, log *slog.Logger) *Server {
 		Store:   s,
 		Log:     log,
 		hub:     newHub(),
+		pub:     newPublicHub(),
 		lookups: newRateLimiter(20, time.Minute),
 	}
 }
@@ -47,6 +49,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/groups", s.createGroup)
 	mux.HandleFunc("GET /v1/groups/{code}", s.lookupGroup)
 	mux.HandleFunc("GET /v1/ws", s.websocket)
+	mux.HandleFunc("GET /v1/public", s.publicWebsocket)
 	return mux
 }
 

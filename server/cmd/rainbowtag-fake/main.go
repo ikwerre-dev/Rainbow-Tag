@@ -7,6 +7,11 @@
 //
 //	go run ./cmd/rainbowtag-fake -code 04821 -name Ada
 //
+// With -public it plays a stranger in public mode instead (no group, no
+// code): it shows a card nearby and sends and receives public DMs.
+//
+//	go run ./cmd/rainbowtag-fake -public -name Zoe -bio "Here for the DJ"
+//
 // Type `help` once it's running. It talks to the server only, so the app
 // sees it "via internet"; Bluetooth, mesh and UWB can't be faked this way.
 package main
@@ -559,9 +564,14 @@ func main() {
 	dir := flag.String("dir", "ne", "direction from your phone: n, ne, e, … or degrees")
 	battery := flag.Int("battery", 80, "battery percent, -1 for unknown")
 	follow := flag.String("follow", "", "stand near the member with this name (default: whoever has a GPS fix)")
+	public := flag.Bool("public", false, "play a stranger in public mode instead of joining a group")
+	bio := flag.String("bio", "", "public mode: the bio on the card")
+	at := flag.String("at", "", "public mode: stand near this lat,lon")
+	near := flag.String("near", "", "public mode: look for people around this lat,lon and follow the newest")
 	flag.Parse()
-	if *code == "" {
+	if *code == "" && !*public {
 		fmt.Fprintln(os.Stderr, "usage: rainbowtag-fake -code 04821 [-name Ada] [-dist 150] [-dir ne]")
+		fmt.Fprintln(os.Stderr, "       rainbowtag-fake -public [-name Zoe] [-bio text] [-at lat,lon | -near lat,lon]")
 		os.Exit(2)
 	}
 	bearing, err := parseDirection(*dir)
@@ -572,6 +582,24 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+
+	if *public {
+		o := publicOptions{server: *server, name: *name, bio: *bio, follow: *follow, avatar: *avatar, dist: *dist, bearing: bearing}
+		if *at != "" {
+			if o.at, err = parseLatLon(*at); err != nil {
+				fmt.Fprintln(os.Stderr, "-at", err)
+				os.Exit(2)
+			}
+		}
+		if *near != "" {
+			if o.near, err = parseLatLon(*near); err != nil {
+				fmt.Fprintln(os.Stderr, "-near", err)
+				os.Exit(2)
+			}
+		}
+		runPublic(ctx, cancel, o)
+		return
+	}
 
 	groupID, key, err := lookup(ctx, *server, *code)
 	if err != nil {

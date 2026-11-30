@@ -14,6 +14,8 @@ type Memory struct {
 	records map[string]map[string]Record
 	msgs    map[string][]Message // by group, oldest first
 	msgIDs  map[string]map[string]bool
+	pubDMs  []PublicDM // oldest first
+	pubIDs  map[string]bool
 	Now     func() time.Time
 }
 
@@ -23,6 +25,7 @@ func NewMemory() *Memory {
 		records: map[string]map[string]Record{},
 		msgs:    map[string][]Message{},
 		msgIDs:  map[string]map[string]bool{},
+		pubIDs:  map[string]bool{},
 		Now:     time.Now,
 	}
 }
@@ -49,6 +52,13 @@ func (m *Memory) expireLocked() int64 {
 		}
 		m.msgs[id] = list[i:]
 	}
+	pubCutoff := now.Add(-PublicDMTTL)
+	i := 0
+	for i < len(m.pubDMs) && !m.pubDMs[i].Created.After(pubCutoff) {
+		delete(m.pubIDs, string(m.pubDMs[i].ID))
+		i++
+	}
+	m.pubDMs = m.pubDMs[i:]
 	return n
 }
 
@@ -193,6 +203,38 @@ func (m *Memory) RecentMessages(_ context.Context, groupID string) ([]Message, e
 	for _, msg := range m.msgs[groupID] {
 		if msg.Created.After(cutoff) {
 			out = append(out, msg)
+		}
+	}
+	if len(out) > RecentLimit {
+		out = out[len(out)-RecentLimit:]
+	}
+	return out, nil
+}
+
+func (m *Memory) AddPublicDMs(_ context.Context, dms []PublicDM) ([]PublicDM, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var accepted []PublicDM
+	for _, dm := range dms {
+		if m.pubIDs[string(dm.ID)] {
+			continue
+		}
+		m.pubIDs[string(dm.ID)] = true
+		dm.Created = m.Now()
+		m.pubDMs = append(m.pubDMs, dm)
+		accepted = append(accepted, dm)
+	}
+	return accepted, nil
+}
+
+func (m *Memory) PublicInbox(_ context.Context, to []byte) ([]PublicDM, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cutoff := m.Now().Add(-PublicDMTTL)
+	var out []PublicDM
+	for _, dm := range m.pubDMs {
+		if bytes.Equal(dm.To, to) && dm.Created.After(cutoff) {
+			out = append(out, dm)
 		}
 	}
 	if len(out) > RecentLimit {

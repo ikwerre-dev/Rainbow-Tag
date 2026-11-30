@@ -28,9 +28,16 @@ func member(n byte) []byte { return []byte{n, 0, 0, 0, 0, 0, 0, 1} }
 
 func msgID(n int) []byte { return []byte{byte(n >> 8), byte(n), 0, 0, 0, 0, 0, 9} }
 
+func randomBytes(n int) []byte {
+	b := make([]byte, n)
+	rand.Read(b)
+	return b
+}
+
 // suite runs the same behaviour checks against every Store. age makes every
-// message of a group look older than MessageTTL.
-func suite(t *testing.T, s Store, age func(t *testing.T, groupID string)) {
+// message of a group look older than MessageTTL; agePublic does the same for
+// the public DMs to a publicID.
+func suite(t *testing.T, s Store, age func(t *testing.T, groupID string), agePublic func(t *testing.T, to []byte)) {
 	ctx := context.Background()
 
 	t.Run("create is idempotent and rejects another key", func(t *testing.T) {
@@ -212,6 +219,73 @@ func suite(t *testing.T, s Store, age func(t *testing.T, groupID string)) {
 			t.Fatalf("recent err = %v, want ErrNotFound", err)
 		}
 	})
+
+	// Public DM IDs are global, so these use random IDs: a Postgres test
+	// database keeps rows from earlier runs.
+	t.Run("public DMs drop duplicates and go to their recipient only", func(t *testing.T) {
+		alice, bob := randomBytes(8), randomBytes(8)
+		ids := [][]byte{randomBytes(8), randomBytes(8), randomBytes(8)}
+		acc, err := s.AddPublicDMs(ctx, []PublicDM{
+			{ID: ids[0], To: alice, Data: []byte("one")},
+			{ID: ids[1], To: bob, Data: []byte("for bob")},
+		})
+		if err != nil || len(acc) != 2 || acc[0].Created.IsZero() {
+			t.Fatalf("first add = %+v, %v", acc, err)
+		}
+		acc, err = s.AddPublicDMs(ctx, []PublicDM{
+			{ID: ids[0], To: alice, Data: []byte("again")},
+			{ID: ids[1], To: alice, Data: []byte("same id, other recipient")},
+			{ID: ids[2], To: alice, Data: []byte("two")},
+		})
+		if err != nil || len(acc) != 1 || !bytes.Equal(acc[0].ID, ids[2]) {
+			t.Fatalf("second add = %+v, %v; want only the third", acc, err)
+		}
+		inbox, err := s.PublicInbox(ctx, alice)
+		if err != nil || len(inbox) != 2 || string(inbox[0].Data) != "one" || string(inbox[1].Data) != "two" ||
+			!bytes.Equal(inbox[0].To, alice) {
+			t.Fatalf("alice inbox = %+v, %v; want one, two", inbox, err)
+		}
+		inbox, err = s.PublicInbox(ctx, bob)
+		if err != nil || len(inbox) != 1 || string(inbox[0].Data) != "for bob" {
+			t.Fatalf("bob inbox = %+v, %v", inbox, err)
+		}
+		if inbox, err := s.PublicInbox(ctx, randomBytes(8)); err != nil || len(inbox) != 0 {
+			t.Fatalf("stranger inbox = %d, %v; want empty", len(inbox), err)
+		}
+	})
+
+	t.Run("public inbox is capped to the newest", func(t *testing.T) {
+		to := randomBytes(8)
+		var dms []PublicDM
+		for i := 0; i < RecentLimit+5; i++ {
+			dms = append(dms, PublicDM{ID: randomBytes(8), To: to, Data: []byte(fmt.Sprint(i))})
+		}
+		if _, err := s.AddPublicDMs(ctx, dms); err != nil {
+			t.Fatal(err)
+		}
+		inbox, err := s.PublicInbox(ctx, to)
+		if err != nil || len(inbox) != RecentLimit {
+			t.Fatalf("PublicInbox = %d, %v; want %d", len(inbox), err, RecentLimit)
+		}
+		if string(inbox[0].Data) != "5" || string(inbox[RecentLimit-1].Data) != fmt.Sprint(RecentLimit+4) {
+			t.Fatalf("first %q last %q; want the newest %d", inbox[0].Data, inbox[RecentLimit-1].Data, RecentLimit)
+		}
+	})
+
+	t.Run("old public DMs are hidden and purged", func(t *testing.T) {
+		to, id := randomBytes(8), randomBytes(8)
+		s.AddPublicDMs(ctx, []PublicDM{{ID: id, To: to, Data: []byte("old")}})
+		agePublic(t, to)
+		if inbox, err := s.PublicInbox(ctx, to); err != nil || len(inbox) != 0 {
+			t.Fatalf("PublicInbox = %d, %v; want none", len(inbox), err)
+		}
+		if _, err := s.DeleteExpired(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if acc, err := s.AddPublicDMs(ctx, []PublicDM{{ID: id, To: to, Data: []byte("new")}}); err != nil || len(acc) != 1 {
+			t.Fatalf("re-add after purge = %d, %v", len(acc), err)
+		}
+	})
 }
 
 func TestMemory(t *testing.T) {
@@ -222,6 +296,20 @@ func TestMemory(t *testing.T) {
 		for i := range m.msgs[groupID] {
 			m.msgs[groupID][i].Created = m.Now().Add(-MessageTTL - time.Minute)
 		}
+	}, func(t *testing.T, to []byte) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		// Moved to the front, as the oldest, so the purge finds them.
+		var old, rest []PublicDM
+		for _, dm := range m.pubDMs {
+			if bytes.Equal(dm.To, to) {
+				dm.Created = m.Now().Add(-PublicDMTTL - time.Minute)
+				old = append(old, dm)
+			} else {
+				rest = append(rest, dm)
+			}
+		}
+		m.pubDMs = append(old, rest...)
 	})
 }
 
@@ -239,6 +327,12 @@ func TestPostgres(t *testing.T) {
 		if _, err := pg.pool.Exec(context.Background(), `
 			UPDATE messages SET created_at = now() - interval '49 hours'
 			WHERE group_id = $1::uuid`, groupID); err != nil {
+			t.Fatal(err)
+		}
+	}, func(t *testing.T, to []byte) {
+		if _, err := pg.pool.Exec(context.Background(), `
+			UPDATE public_dms SET created_at = now() - interval '49 hours'
+			WHERE recipient = $1`, to); err != nil {
 			t.Fatal(err)
 		}
 	})

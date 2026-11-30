@@ -105,6 +105,47 @@ GPS distances. Bluetooth, mesh and UWB can't be faked from a terminal. The
 Simulator has no GPS fix of its own until you set one under **Features →
 Location**; until then, use `at <lat>,<lon>` to place the fake near a spot.
 
+### Strangers in public mode
+
+With `-public` the fake plays a stranger instead of a friend: no group and
+no code. It shows a card in public mode (over `/v1/public`) and sends and
+receives public DMs, so you can test what the app shows nearby.
+
+```bash
+cd server
+go run ./cmd/rainbowtag-fake -public -name Zoe -bio "Here for the DJ" -near 51.5007,-0.1246
+```
+
+A stranger can only see the people in its own geohash cell and the 8
+around it, so it first has to know where to look:
+
+- `at <lat>,<lon>` (or `-at`) puts it at that spot, 150 m off by default.
+- `near <lat>,<lon>` (or `-near`) makes it look around that spot, with its
+  position hidden, and then stand near the newest card it sees: a real phone
+  first, otherwise another fake. `follow <name>` picks someone by name.
+
+Use your phone's rough position for either; the app's card is only precise
+to about 100 m anyway. Then type, for example:
+
+```
+bio Lost my friends   change the bio on the card
+dm hi there           direct message to the person it is near
+dm @Robin hi          direct message to someone by name
+who                   everyone it has seen, with distance and how long ago
+hide                  stop being visible (the app drops the card after 3 min)
+show                  be visible again; DMs sent meanwhile arrive now
+dist 40 / dir sw / walk / away / stop / here   as in group mode
+```
+
+Public DMs print as `🔒 Robin → you: hi`, and its own once the server has
+them. It says hello every 30 s and soon after any change to its card. Its
+key comes from its name, so a stranger restarted under the same name gets
+the DMs sent to it in the last 48 h, and other fakes know it is a fake.
+
+Two strangers 10 km apart (`at 51.5007,-0.1246` and `at 51.59,-0.1246`)
+never see each other: test that the app doesn't show people outside the
+cells around it.
+
 ## 4. Field tests
 
 Use at least 2 iPhones; 3 to test the mesh. For each, note what the

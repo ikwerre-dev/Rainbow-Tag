@@ -254,5 +254,56 @@ func (p *Postgres) DeleteExpired(ctx context.Context) (int64, error) {
 		MessageTTL.Seconds()); err != nil {
 		return 0, err
 	}
+	if _, err := p.pool.Exec(ctx, `
+		DELETE FROM public_dms WHERE created_at <= now() - make_interval(secs => $1)`,
+		PublicDMTTL.Seconds()); err != nil {
+		return 0, err
+	}
 	return tag.RowsAffected(), nil
+}
+
+// AddPublicDMs takes clock_timestamp() for the same reason AddMessages does.
+func (p *Postgres) AddPublicDMs(ctx context.Context, dms []PublicDM) ([]PublicDM, error) {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	var accepted []PublicDM
+	for _, dm := range dms {
+		err := tx.QueryRow(ctx, `
+			INSERT INTO public_dms (msg_id, recipient, data, created_at)
+			VALUES ($1, $2, $3, clock_timestamp())
+			ON CONFLICT DO NOTHING
+			RETURNING created_at`,
+			dm.ID, dm.To, dm.Data,
+		).Scan(&dm.Created)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue // duplicate
+		}
+		if err != nil {
+			return nil, err
+		}
+		accepted = append(accepted, dm)
+	}
+	return accepted, tx.Commit(ctx)
+}
+
+func (p *Postgres) PublicInbox(ctx context.Context, to []byte) ([]PublicDM, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT msg_id, recipient, data, created_at FROM (
+			SELECT msg_id, recipient, data, created_at FROM public_dms
+			WHERE recipient = $1 AND created_at > now() - make_interval(secs => $2)
+			ORDER BY created_at DESC LIMIT $3
+		) recent ORDER BY created_at`,
+		to, PublicDMTTL.Seconds(), RecentLimit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (PublicDM, error) {
+		var dm PublicDM
+		err := row.Scan(&dm.ID, &dm.To, &dm.Data, &dm.Created)
+		return dm, err
+	})
 }
