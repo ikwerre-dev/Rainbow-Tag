@@ -134,10 +134,10 @@ struct HomeView: View {
                     PeerRow(peer: peer,
                             proximity: engine.proximity(to: peer, now: now),
                             height: engine.heightDifference(to: peer),
+                            heading: engine.heading,
                             now: now)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                        .shadow(color: .black.opacity(0.04), radius: 10, y: 4)
                 }
                 .buttonStyle(.plain)
             }
@@ -155,45 +155,116 @@ struct HomeView: View {
     }
 }
 
+/// One friend on the Friends page: who, what they're doing, how far and
+/// which way, and a rainbow bar that fills as you get closer.
 struct PeerRow: View {
     var peer: Peer
     var proximity: Proximity?
     var height: Double?
+    var heading: Double? = nil
     var now: Date
 
     private var fresh: Bool { now.timeIntervalSince(peer.record.date) < 120 }
 
     var body: some View {
-        HStack(spacing: 14) {
-            AvatarBubble(avatar: peer.record.avatar, size: 48)
-                .opacity(fresh ? 1 : 0.5)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(peer.record.name).font(.headline)
-                HStack(spacing: 6) {
-                    Image(systemName: viaTech.symbol)
-                    if let motion = peer.record.motion.label, fresh {
-                        Text(motion)
-                    } else {
-                        Text("Seen \(Ago.text(peer.record.date, now: now))")
+        VStack(spacing: 14) {
+            HStack(spacing: 14) {
+                AvatarBubble(avatar: peer.record.avatar, size: 52)
+                    .opacity(fresh ? 1 : 0.55)
+                    .overlay(alignment: .bottomTrailing) {
+                        Circle()
+                            .fill(fresh ? Color.green : Color.gray)
+                            .frame(width: 13, height: 13)
+                            .overlay(Circle().strokeBorder(Color(.secondarySystemGroupedBackground), lineWidth: 2.5))
+                            .offset(x: 1, y: 1)
                     }
-                    if let h = height.flatMap(Height.short) {
-                        Text(h).fontWeight(.semibold)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(peer.record.name)
+                        .font(.headline)
+                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Image(systemName: viaTech.symbol)
+                            .font(.caption2.weight(.semibold))
+                        Text(status)
+                            .lineLimit(1)
                     }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
                 }
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+
+                Spacer(minLength: 8)
+
+                VStack(alignment: .trailing, spacing: 4) {
+                    distance
+                    direction
+                }
             }
-            Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 6) {
-                Text(proximity.map { ($0.source == .bluetooth ? "~" : "") + Geo.format(meters: $0.meters) } ?? "—")
-                    .foregroundStyle(.primary)
-                    .font(.system(.title3, design: .rounded).weight(.bold).monospacedDigit())
-                ClosenessBar(meters: proximity?.meters, height: 4)
-                    .frame(width: 56)
+
+            ClosenessBar(meters: proximity?.meters, height: 4)
+        }
+        .padding(16)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    /// "Walking · now", or "Seen 5 min ago" once they've gone quiet.
+    private var status: String {
+        guard fresh else { return "Seen \(Ago.text(peer.record.date, now: now))" }
+        return [peer.record.motion.label ?? "Online", Ago.text(peer.record.date, now: now)].joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private var distance: some View {
+        if let p = proximity {
+            let parts = Self.parts(p)
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(parts.value)
+                    .font(.system(.title2, design: .rounded).weight(.bold).monospacedDigit())
+                    .contentTransition(.numericText())
+                Text(parts.unit)
+                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            Text("—")
+                .font(.system(.title2, design: .rounded).weight(.bold))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    /// Height, then an arrow towards them (turned by the compass when we
+    /// have one) and the compass point.
+    private var direction: some View {
+        HStack(spacing: 6) {
+            if let h = height.flatMap(Height.short) {
+                Text(h)
+            }
+            if let bearing = proximity?.bearing {
+                HStack(spacing: 3) {
+                    Image(systemName: "location.north.fill")
+                        .font(.caption2)
+                        .rotationEffect(.degrees(bearing - (heading ?? 0)))
+                    Text(Self.compassShort(bearing))
+                }
+            } else if proximity?.source == .bluetooth || proximity?.source == .uwb {
+                Text("Nearby")
             }
         }
-        .padding(.vertical, 6)
-        .accessibilityElement(children: .combine)
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.secondary)
+    }
+
+    private static func parts(_ p: Proximity) -> (value: String, unit: String) {
+        let prefix = p.source == .bluetooth ? "~" : ""
+        if p.meters < 1 { return ("<1", "m") }
+        if p.meters < 1000 { return (prefix + String(Int(p.meters.rounded())), "m") }
+        return (prefix + String(format: "%.1f", p.meters / 1000), "km")
+    }
+
+    private static func compassShort(_ degrees: Double) -> String {
+        let names = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+        return names[Int((degrees + 22.5) / 45) % 8]
     }
 
     private var viaTech: Tech {
