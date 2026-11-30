@@ -15,7 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/ikwerre-dev/flock/server/internal/store"
+	"github.com/ikwerre-dev/Rainbow-Tag/server/internal/store"
 )
 
 const (

@@ -11,8 +11,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ikwerre-dev/flock/server/internal/api"
-	"github.com/ikwerre-dev/flock/server/internal/store"
+	"github.com/ikwerre-dev/Rainbow-Tag/server/internal/api"
+	"github.com/ikwerre-dev/Rainbow-Tag/server/internal/store"
 )
 
 func main() {

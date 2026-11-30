@@ -1,4 +1,4 @@
-module github.com/ikwerre-dev/flock/server
+module github.com/ikwerre-dev/Rainbow-Tag/server
 
 go 1.26.4
 
