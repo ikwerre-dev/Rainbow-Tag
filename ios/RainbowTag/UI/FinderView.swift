@@ -80,37 +80,17 @@ struct FinderView: View {
                     LiveActivityPill()
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(distanceText(proximity))
-                            .font(.system(size: 54, weight: .bold, design: .rounded).monospacedDigit())
-                            .contentTransition(.numericText())
-                            .animation(.smooth, value: proximity?.meters)
-                    }
-                    Text(directionText(proximity))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(distanceText(proximity))
+                        .font(.system(size: 54, weight: .bold, design: .rounded).monospacedDigit())
+                        .contentTransition(.numericText())
+                        .animation(.smooth, value: proximity?.meters)
+                    Text(directionText(proximity, height: height, peer: peer))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
 
-                ClosenessBar(meters: proximity?.meters)
-
-                FlowRow(spacing: 8) {
-                    if let height {
-                        InfoChip(symbol: height > 0 ? "arrow.up" : (height < 0 ? "arrow.down" : "equal"),
-                                 text: [Height.long(height), Height.floors(height)].compactMap { $0 }.joined(separator: " · "))
-                    }
-                    if let floor = peer.record.floor {
-                        InfoChip(symbol: "building.2", text: "Floor \(floor)")
-                    }
-                    if let motion = peer.record.motion.label {
-                        InfoChip(symbol: peer.record.motion.symbol, text: motion)
-                    }
-                    if let battery = peer.record.battery {
-                        InfoChip(symbol: battery < 20 ? "battery.25" : "battery.75", text: "\(battery)%")
-                    }
-                }
-
-                TechChips(active: engine.activeTech(for: peer, now: now), hops: peer.hops, uwbSupported: engine.uwbSupported)
+                ClosenessBar(meters: proximity?.meters, height: 6)
 
                 HStack(spacing: 10) {
                     Button {
@@ -145,8 +125,12 @@ struct FinderView: View {
         }
     }
 
+    /// "Seen now · Walking · 80%"
     private func subtitle(_ peer: Peer, now: Date) -> String {
-        "Seen \(Ago.text(peer.record.date, now: now))"
+        var parts = ["Seen \(Ago.text(peer.record.date, now: now))"]
+        if now.timeIntervalSince(peer.record.date) < 120, let motion = peer.record.motion.label { parts.append(motion) }
+        if let battery = peer.record.battery { parts.append("\(battery)%") }
+        return parts.joined(separator: " · ")
     }
 
     private func distanceText(_ p: Proximity?) -> String {
@@ -154,15 +138,30 @@ struct FinderView: View {
         return (p.source == .bluetooth ? "~" : "") + Geo.format(meters: p.meters)
     }
 
-    private func directionText(_ p: Proximity?) -> String {
-        guard let p else { return "No position yet. Waiting for their phone." }
-        switch p.source {
-        case .uwb: return "Measured by Ultra Wideband"
-        case .bluetooth: return "Nearby, estimated from Bluetooth signal"
-        default:
-            if let bearing = p.bearing { return "To the \(Geo.compassName(bearing)), by GPS" }
-            return "By GPS"
+    /// "Northeast · 6 m above you · by GPS": where, how high, how we know.
+    private func directionText(_ p: Proximity?, height: Double?, peer: Peer) -> String {
+        guard let p else { return "Waiting for their position" }
+        var parts: [String] = []
+        if p.source == .gps, let bearing = p.bearing {
+            parts.append(Geo.compassName(bearing).capitalized)
+        } else if p.source == .bluetooth {
+            parts.append("Nearby")
         }
+        if let height, abs(height) >= 2 {
+            parts.append(Height.long(height))
+        } else if let floor = peer.record.floor {
+            parts.append("Floor \(floor)")
+        }
+        switch p.source {
+        case .uwb: parts.append("by Ultra Wideband")
+        case .bluetooth: parts.append("by Bluetooth")
+        default:
+            switch peer.via {
+            case .mesh: parts.append("by GPS, relayed \(peer.hops) hop\(peer.hops == 1 ? "" : "s")")
+            default: parts.append("by GPS")
+            }
+        }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -277,7 +276,7 @@ struct ArrowView: View {
 
 /// Says whether the Live Activity is on the Lock Screen, or why not.
 struct LiveActivityPill: View {
-    @EnvironmentObject var liveActivity: FinderActivityController
+    @EnvironmentObject var liveActivity: LiveActivityController
 
     var body: some View {
         switch liveActivity.status {
@@ -292,7 +291,7 @@ struct LiveActivityPill: View {
             pill("Live failed", symbol: "exclamationmark.triangle", tint: .red)
                 .accessibilityLabel("Live Activity failed: \(reason)")
                 .help(reason)
-        case .idle, .stopped:
+        case .off, .waiting:
             EmptyView()
         }
     }

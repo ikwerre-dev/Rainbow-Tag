@@ -11,6 +11,7 @@ enum Route: Hashable {
 /// Everyone in the group, on a map and in a list.
 struct HomeView: View {
     @EnvironmentObject var engine: MeshEngine
+    @EnvironmentObject var liveActivity: LiveActivityController
     @State private var sharing = false
     @State private var editingProfile = false
     @State private var confirmLeave = false
@@ -132,6 +133,11 @@ struct HomeView: View {
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
+
+                    LiveSessionRow()
+                        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 4, trailing: 16))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                 }
 
                 Section {
@@ -267,6 +273,48 @@ struct EditProfileView: View {
                 name = engine.profile?.name ?? ""
                 avatar = engine.profile?.avatar ?? 0
             }
+        }
+    }
+}
+
+/// Starts or ends the Live Activity session: your nearest friends on the
+/// Lock Screen and in the Dynamic Island when you leave the app.
+struct LiveSessionRow: View {
+    @EnvironmentObject var liveActivity: LiveActivityController
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle().fill(Color.primary.opacity(0.06))
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(liveActivity.status == .live ? AnyShapeStyle(Rainbow.diagonal) : AnyShapeStyle(.secondary))
+                    .symbolEffect(.variableColor.iterative, isActive: liveActivity.status == .live)
+            }
+            .frame(width: 40, height: 40)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Live session").font(.subheadline.weight(.semibold))
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Toggle("Live session", isOn: Binding(
+                get: { liveActivity.enabled },
+                set: { liveActivity.setEnabled($0) }
+            ))
+            .labelsHidden()
+        }
+        .padding(12)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var detail: String {
+        switch liveActivity.status {
+        case .live: "Nearest friends on your Lock Screen"
+        case .waiting: "Starts when a friend shows up"
+        case .disabled: "Turn on Live Activities in Settings"
+        case .failed(let reason): reason
+        case .off: "Keep your nearest friends on the Lock Screen"
         }
     }
 }
