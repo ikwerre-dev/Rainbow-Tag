@@ -176,7 +176,83 @@ func (p *Postgres) Records(ctx context.Context, groupID string) ([]Record, error
 	})
 }
 
+// AddMessages takes clock_timestamp() rather than now() so messages added in
+// one transaction still get distinct, ordered times.
+func (p *Postgres) AddMessages(ctx context.Context, groupID string, msgs []Message) ([]Message, error) {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	var ok bool
+	err = tx.QueryRow(ctx, `
+		SELECT true FROM groups WHERE id = $1::uuid AND expires_at > now()`, groupID).Scan(&ok)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	var accepted []Message
+	for _, m := range msgs {
+		err := tx.QueryRow(ctx, `
+			INSERT INTO messages (group_id, msg_id, data, created_at)
+			VALUES ($1::uuid, $2, $3, clock_timestamp())
+			ON CONFLICT DO NOTHING
+			RETURNING created_at`,
+			groupID, m.ID, m.Data,
+		).Scan(&m.Created)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue // duplicate
+		}
+		if err != nil {
+			return nil, err
+		}
+		accepted = append(accepted, m)
+	}
+
+	if len(accepted) > 0 {
+		if _, err := tx.Exec(ctx, `
+			UPDATE groups SET expires_at = greatest(expires_at, now() + make_interval(secs => $2))
+			WHERE id = $1::uuid`, groupID, ActivityTTL.Seconds()); err != nil {
+			return nil, err
+		}
+	}
+	return accepted, tx.Commit(ctx)
+}
+
+func (p *Postgres) RecentMessages(ctx context.Context, groupID string) ([]Message, error) {
+	if _, err := p.GroupByID(ctx, groupID); err != nil {
+		return nil, err
+	}
+	rows, err := p.pool.Query(ctx, `
+		SELECT msg_id, data, created_at FROM (
+			SELECT msg_id, data, created_at FROM messages
+			WHERE group_id = $1::uuid AND created_at > now() - make_interval(secs => $2)
+			ORDER BY created_at DESC LIMIT $3
+		) recent ORDER BY created_at`,
+		groupID, MessageTTL.Seconds(), RecentLimit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Message, error) {
+		var m Message
+		err := row.Scan(&m.ID, &m.Data, &m.Created)
+		return m, err
+	})
+}
+
 func (p *Postgres) DeleteExpired(ctx context.Context) (int64, error) {
 	tag, err := p.pool.Exec(ctx, `DELETE FROM groups WHERE expires_at <= now()`)
-	return tag.RowsAffected(), err
+	if err != nil {
+		return 0, err
+	}
+	if _, err := p.pool.Exec(ctx, `
+		DELETE FROM messages WHERE created_at <= now() - make_interval(secs => $1)`,
+		MessageTTL.Seconds()); err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }

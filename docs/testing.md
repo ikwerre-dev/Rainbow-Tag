@@ -78,9 +78,23 @@ here          right next to you
 battery 12    low battery
 silent        stop sending; the Live Activity shows "Signal lost" after 2 min
 name Bob      rename; "avatar 7" changes the emoji
-who           everyone in the group
+up 6          6 m above you ("down 3" is below); "floor 2" sets the floor
+motion cycling  show as cycling (still, walking, running, vehicle; "auto"
+              goes back to following the walking speed)
+say hi all    message the whole group
+dm on my way  direct message to the phone it follows
+dm @Bob hi    direct message to another member by name
+who           everyone in the group, with height, floor and motion
 help          all commands
 ```
+
+Chat shows up in the terminal as `💬 Robin: hello` for the group and
+`🔒 Robin → you: hi` for direct messages, including the last 48 h of
+history when the fake joins. Its own messages print once the server has
+them (that's the delivery receipt). A fake prints only what it can open, so
+a direct message between two others never shows. Height is 20 m plus the
+`up` offset until your phone sends an altitude, then your altitude plus
+the offset.
 
 Run it again in more terminals with other names for more friends. Flags
 set the starting state: `go run ./cmd/rainbowtag-fake -code 04821 -name Ada

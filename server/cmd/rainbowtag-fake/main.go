@@ -2,7 +2,8 @@
 // be a friend, so the app (on a phone or in the Simulator) can be tested
 // from a terminal. It reads your phone's position from the group and stands
 // wherever you tell it: a distance and a direction from you. It can walk
-// towards you, go silent, or change name, avatar and battery.
+// towards you, go silent, change name, avatar and battery, stand on another
+// floor, and chat with the group or send you direct messages.
 //
 //	go run ./cmd/rainbowtag-fake -code 04821 -name Ada
 //
@@ -12,7 +13,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -33,6 +37,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"golang.org/x/crypto/chacha20poly1305"
@@ -45,6 +50,20 @@ var compass = map[string]float64{
 	"s": 180, "south": 180, "sw": 225, "southwest": 225, "w": 270, "west": 270, "nw": 315, "northwest": 315,
 }
 
+// Motion values in a record.
+const (
+	motionUnknown = iota
+	motionStill
+	motionWalking
+	motionRunning
+	motionCycling
+	motionVehicle
+)
+
+var motions = []string{"unknown", "still", "walking", "running", "cycling", "vehicle"}
+
+const noFloor = math.MinInt8
+
 // record is one member's state, as in docs/protocol.md.
 type record struct {
 	member    []byte
@@ -56,6 +75,13 @@ type record struct {
 	battery   int // -1 = unknown
 	avatar    int
 	name      string
+	// Added after the first release; older records leave them unknown.
+	altitude    float64 // metres above sea level
+	hasAlt      bool
+	altAccuracy int    // centimetres, -1 = unknown
+	floor       int    // noFloor = unknown
+	motion      int    // motionUnknown …
+	chatKey     []byte // X25519 public key, nil = none
 }
 
 func (r record) encode() []byte {
@@ -77,13 +103,37 @@ func (r record) encode() []byte {
 		b = append(b, byte(r.battery))
 	}
 	b = append(b, byte(r.avatar))
-	name := []byte(r.name)
-	for len(name) > 20 { // trim to 20 bytes without splitting a character
-		rs := []rune(string(name))
-		name = []byte(string(rs[:len(rs)-1]))
-	}
+	name := truncate(r.name, 20)
 	b = append(b, byte(len(name)))
-	return append(b, name...)
+	b = append(b, name...)
+
+	if r.hasAlt {
+		b = binary.LittleEndian.AppendUint32(b, uint32(int32(math.Round(r.altitude*100))))
+	} else {
+		b = binary.LittleEndian.AppendUint32(b, uint32(0x80000000)) // INT32_MIN
+	}
+	if r.altAccuracy < 0 {
+		b = binary.LittleEndian.AppendUint16(b, 65535)
+	} else {
+		b = binary.LittleEndian.AppendUint16(b, uint16(min(r.altAccuracy, 65534)))
+	}
+	b = append(b, byte(int8(r.floor)))
+	b = append(b, byte(r.motion))
+	if len(r.chatKey) == 32 {
+		return append(b, r.chatKey...)
+	}
+	return append(b, make([]byte, 32)...)
+}
+
+// truncate cuts s to at most n bytes without splitting a character.
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 func decode(b []byte) (record, bool) {
@@ -108,6 +158,25 @@ func decode(b []byte) (record, bool) {
 		return record{}, false
 	}
 	r.name = string(b[30 : 30+n])
+
+	// The trailing fields, when the sender's app knows them. Anything after
+	// them is from a newer version and ignored.
+	r.altAccuracy, r.floor = -1, noFloor
+	rest := b[30+n:]
+	if len(rest) < 4+2+1+1+32 {
+		return r, true
+	}
+	if alt := int32(binary.LittleEndian.Uint32(rest)); alt != math.MinInt32 {
+		r.altitude, r.hasAlt = float64(alt)/100, true
+	}
+	if acc := binary.LittleEndian.Uint16(rest[4:]); acc != 65535 {
+		r.altAccuracy = int(acc)
+	}
+	r.floor = int(int8(rest[6]))
+	r.motion = int(rest[7])
+	if key := rest[8:40]; !bytes.Equal(key, make([]byte, 32)) {
+		r.chatKey = key
+	}
 	return r, true
 }
 
@@ -121,25 +190,77 @@ type wire struct {
 	D string `json:"d"`
 }
 
-type message struct {
-	Type    string `json:"type"`
-	Records []wire `json:"records"`
+type chatWire struct {
+	I string `json:"i"`
+	D string `json:"d"`
+	T int64  `json:"t,omitempty"`
 }
+
+type message struct {
+	Type     string     `json:"type"`
+	Records  []wire     `json:"records,omitempty"`
+	Messages []chatWire `json:"messages,omitempty"`
+}
+
+// chat is a chat message's plaintext, as in docs/protocol.md.
+type chat struct {
+	id, from, to []byte // 8 bytes each; to all zero = whole group
+	timestamp    uint32
+	text         string
+}
+
+const maxChatText = 600
+
+func (c chat) encode() []byte {
+	b := []byte{1}
+	b = append(b, c.id...)
+	b = append(b, c.from...)
+	if len(c.to) == 8 {
+		b = append(b, c.to...)
+	} else {
+		b = append(b, make([]byte, 8)...)
+	}
+	b = binary.LittleEndian.AppendUint32(b, c.timestamp)
+	b = append(b, 1) // kind: text
+	text := truncate(c.text, maxChatText)
+	b = binary.LittleEndian.AppendUint16(b, uint16(len(text)))
+	return append(b, text...)
+}
+
+func decodeChat(b []byte) (chat, bool) {
+	if len(b) < 1+8+8+8+4+1+2 || b[0] != 1 || b[29] != 1 {
+		return chat{}, false
+	}
+	n := int(binary.LittleEndian.Uint16(b[30:]))
+	if len(b) < 32+n {
+		return chat{}, false
+	}
+	return chat{id: b[1:9], from: b[9:17], to: b[17:25], timestamp: binary.LittleEndian.Uint32(b[25:]), text: string(b[32 : 32+n])}, true
+}
+
+func isZero(b []byte) bool { return bytes.Equal(b, make([]byte, len(b))) }
 
 // fake is the pretend friend and what it knows about the group.
 type fake struct {
-	mu      sync.Mutex
-	key     []byte
-	me      record
-	others  map[string]record
-	follow  string // name of the member to stand near; "" = first with a fix
-	dist    float64
-	bearing float64
-	speed   float64 // m/s towards them; negative walks away
-	silent  bool
-	noGPS   bool
-	anchor  *[2]float64 // manual anchor when nobody has a fix
-	lastFix [2]float64
+	mu        sync.Mutex
+	key       []byte
+	groupID   string
+	chatKey   []byte           // group chat key, from the group key
+	chatPriv  *ecdh.PrivateKey // for direct messages; public half in me.chatKey
+	seenChat  map[string]bool  // message IDs already printed
+	outbox    []chatWire       // messages to send with the next "say"
+	altOffset float64          // metres above the phone we stand near
+	motionSet int              // -1 = from walking speed
+	me        record
+	others    map[string]record
+	follow    string // name of the member to stand near; "" = first with a fix
+	dist      float64
+	bearing   float64
+	speed     float64 // m/s towards them; negative walks away
+	silent    bool
+	noGPS     bool
+	anchor    *[2]float64 // manual anchor when nobody has a fix
+	lastFix   [2]float64
 }
 
 func (f *fake) seal(r record) wire {
@@ -171,11 +292,145 @@ func (f *fake) open(w wire) (record, bool) {
 	return r, true
 }
 
+// dmKey is the direct-message key shared with another member, if they
+// published a chat key.
+func (f *fake) dmKey(other record) ([]byte, bool) {
+	pub, err := ecdh.X25519().NewPublicKey(other.chatKey)
+	if err != nil {
+		return nil, false
+	}
+	shared, err := f.chatPriv.ECDH(pub)
+	if err != nil {
+		return nil, false
+	}
+	lo, hi := f.me.member, other.member
+	if bytes.Compare(lo, hi) > 0 {
+		lo, hi = hi, lo
+	}
+	key, err := hkdf.Key(sha256.New, shared, []byte(f.groupID), "rainbowtag-dm-v1"+string(lo)+string(hi), 32)
+	return key, err == nil
+}
+
+// sealChat encrypts a message with the group key (to == nil) or the
+// direct-message key of `to`. Caller holds mu.
+func (f *fake) sealChat(text string, to *record) (chatWire, error) {
+	c := chat{id: make([]byte, 8), from: f.me.member, timestamp: uint32(time.Now().Unix()), text: text}
+	_, _ = rand.Read(c.id)
+	key := f.chatKey
+	if to != nil {
+		k, ok := f.dmKey(*to)
+		if !ok {
+			return chatWire{}, fmt.Errorf("%s's app publishes no chat key, so it can't get direct messages", to.name)
+		}
+		key, c.to = k, to.member
+	}
+	aead, _ := chacha20poly1305.New(key)
+	nonce := make([]byte, 12)
+	_, _ = rand.Read(nonce)
+	sealed := aead.Seal(nonce, nonce, c.encode(), c.id)
+	return chatWire{I: hex.EncodeToString(c.id), D: base64.StdEncoding.EncodeToString(sealed)}, nil
+}
+
+// openChat tries the group key, then the direct-message key of every member
+// with a chat key. dm reports which one opened it. Caller holds mu.
+func (f *fake) openChat(w chatWire) (c chat, dm bool, ok bool) {
+	id, err := hex.DecodeString(w.I)
+	if err != nil || len(id) != 8 {
+		return chat{}, false, false
+	}
+	sealed, err := base64.StdEncoding.DecodeString(w.D)
+	if err != nil || len(sealed) < 28 {
+		return chat{}, false, false
+	}
+	try := func(key []byte) (chat, bool) {
+		aead, _ := chacha20poly1305.New(key)
+		plain, err := aead.Open(nil, sealed[:12], sealed[12:], id)
+		if err != nil {
+			return chat{}, false
+		}
+		c, ok := decodeChat(plain)
+		return c, ok && bytes.Equal(c.id, id)
+	}
+	if c, ok := try(f.chatKey); ok {
+		return c, false, true
+	}
+	for _, r := range f.others {
+		if r.chatKey == nil {
+			continue
+		}
+		key, ok := f.dmKey(r)
+		if !ok {
+			continue
+		}
+		// Only a message between us and r can open with this key.
+		if c, ok := try(key); ok && (bytes.Equal(c.from, r.member) && bytes.Equal(c.to, f.me.member) ||
+			bytes.Equal(c.from, f.me.member) && bytes.Equal(c.to, r.member)) {
+			return c, true, true
+		}
+	}
+	return chat{}, false, false
+}
+
+// nameOf names a member for chat lines. Caller holds mu.
+func (f *fake) nameOf(member []byte) string {
+	if bytes.Equal(member, f.me.member) {
+		return "you"
+	}
+	if r, ok := f.others[hex.EncodeToString(member)]; ok {
+		return r.name
+	}
+	return "someone (" + hex.EncodeToString(member[:3]) + "…)"
+}
+
+// chatLine formats a message, e.g. "💬 Robin: hello" or "🔒 Robin → you: hi".
+// Caller holds mu.
+func (f *fake) chatLine(c chat, dm bool, at time.Time) string {
+	when := ""
+	if time.Since(at) > time.Minute {
+		when = at.Format("15:04") + " "
+	}
+	if dm {
+		return fmt.Sprintf("%s🔒 %s → %s: %s", when, f.nameOf(c.from), f.nameOf(c.to), c.text)
+	}
+	return fmt.Sprintf("%s💬 %s: %s", when, f.nameOf(c.from), c.text)
+}
+
+// memberNamed finds the most recently heard member with this name.
+// Caller holds mu.
+func (f *fake) memberNamed(name string) (record, bool) {
+	var best record
+	found := false
+	for _, r := range f.others {
+		if strings.EqualFold(r.name, name) && (!found || r.timestamp > best.timestamp) {
+			best, found = r, true
+		}
+	}
+	return best, found
+}
+
+// motion is what our record says we're doing. Caller holds mu.
+func (f *fake) motion() int {
+	if f.motionSet >= 0 {
+		return f.motionSet
+	}
+	switch v := math.Abs(f.speed); {
+	case v == 0:
+		return motionStill
+	case v <= 2.5:
+		return motionWalking
+	case v <= 6:
+		return motionRunning
+	default:
+		return motionVehicle
+	}
+}
+
 // target is the member we stand near. Caller holds mu.
 func (f *fake) target() (record, bool) {
 	var list []record
 	for _, r := range f.others {
-		if r.hasFix && (f.follow == "" || strings.EqualFold(r.name, f.follow)) {
+		// Without -follow, stand near a real phone, never another fake.
+		if r.hasFix && (f.follow == "" && !f.isFake(r) || f.follow != "" && strings.EqualFold(r.name, f.follow)) {
 			list = append(list, r)
 		}
 	}
@@ -186,25 +441,39 @@ func (f *fake) target() (record, bool) {
 	return list[0], true
 }
 
+// isFake tells another rainbowtag-fake by its member ID, which is derived
+// from the group and its name.
+func (f *fake) isFake(r record) bool {
+	sum := sha256.Sum256([]byte("rainbowtag-fake:" + f.groupID + ":" + strings.ToLower(r.name)))
+	return bytes.Equal(sum[:8], r.member)
+}
+
 // next builds our next record. Caller holds mu.
 func (f *fake) next() record {
 	f.me.seq++
 	f.me.timestamp = uint32(time.Now().Unix())
-	f.me.hasFix = false
+	f.me.hasFix, f.me.hasAlt, f.me.altAccuracy = false, false, -1
+	f.me.motion = f.motion()
 	if f.noGPS {
 		return f.me
 	}
 	var lat, lon float64
+	alt := 20.0 // a typical city height when the phone sends none
 	if f.anchor != nil {
 		lat, lon = f.anchor[0], f.anchor[1]
 	} else if t, ok := f.target(); ok {
 		lat, lon = t.lat, t.lon
+		if t.hasAlt {
+			alt = t.altitude
+		}
 	} else {
 		return f.me
 	}
 	f.me.lat, f.me.lon = destination(lat, lon, f.bearing, f.dist)
 	f.me.hasFix = true
 	f.me.accuracy = 5
+	// Barometer-like: about a metre.
+	f.me.altitude, f.me.hasAlt, f.me.altAccuracy = alt+f.altOffset, true, 100
 	f.lastFix = [2]float64{f.me.lat, f.me.lon}
 	return f.me
 }
@@ -216,6 +485,18 @@ func destination(lat, lon, bearing, meters float64) (float64, float64) {
 	φ2 := math.Asin(math.Sin(φ1)*math.Cos(δ) + math.Cos(φ1)*math.Sin(δ)*math.Cos(θ))
 	λ2 := λ1 + math.Atan2(math.Sin(θ)*math.Sin(δ)*math.Cos(φ1), math.Cos(δ)-math.Sin(φ1)*math.Sin(φ2))
 	return φ2 * 180 / math.Pi, λ2 * 180 / math.Pi
+}
+
+// heightPhrase says "6 m above you" or "2 m below you".
+func heightPhrase(diff float64, whom string) string {
+	switch {
+	case math.Abs(diff) < 0.5:
+		return "level with " + whom
+	case diff > 0:
+		return fmt.Sprintf("%.0f m above %s", diff, whom)
+	default:
+		return fmt.Sprintf("%.0f m below %s", -diff, whom)
+	}
 }
 
 func compassName(deg float64) string {
@@ -252,10 +533,19 @@ func (f *fake) status() string {
 		return who + " is waiting: no phone in the group has a GPS fix yet. Use `at <lat>,<lon>` to place it by hand."
 	}
 	s := fmt.Sprintf("%s is %s %s", who, where, near)
+	if f.altOffset != 0 {
+		s += ", " + heightPhrase(f.altOffset, "you")
+	}
+	if f.me.floor != noFloor {
+		s += fmt.Sprintf(", on floor %d", f.me.floor)
+	}
 	if f.speed > 0 {
 		s += fmt.Sprintf(", walking towards it at %.1f m/s", f.speed)
 	} else if f.speed < 0 {
 		s += fmt.Sprintf(", walking away at %.1f m/s", -f.speed)
+	}
+	if f.motionSet >= 0 {
+		s += ", shown as " + motions[f.motionSet]
 	}
 	return s + "."
 }
@@ -292,18 +582,35 @@ func main() {
 	// Same name in the same group = same member, so restarting doesn't
 	// leave a ghost behind. Seq starts at the clock so it always increases.
 	sum := sha256.Sum256([]byte("rainbowtag-fake:" + groupID + ":" + strings.ToLower(*name)))
+	chatKey, err := hkdf.Key(sha256.New, key, nil, "rainbowtag-chat-v1", 32)
+	if err != nil {
+		panic(err)
+	}
+	// A new key pair each run, so direct messages sent to an earlier run
+	// can't be read (as on a phone that rejoins).
+	chatPriv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		panic(err)
+	}
 	f := &fake{
-		key:     key,
-		others:  map[string]record{},
-		follow:  *follow,
-		dist:    *dist,
-		bearing: bearing,
+		key:       key,
+		groupID:   groupID,
+		chatKey:   chatKey,
+		chatPriv:  chatPriv,
+		seenChat:  map[string]bool{},
+		motionSet: -1,
+		others:    map[string]record{},
+		follow:    *follow,
+		dist:      *dist,
+		bearing:   bearing,
 		me: record{
 			member:  sum[:8],
 			seq:     uint32(time.Now().Unix()),
 			battery: *battery,
 			avatar:  clamp(*avatar, 0, len(avatars)-1),
 			name:    *name,
+			floor:   noFloor,
+			chatKey: chatPriv.PublicKey().Bytes(),
 		},
 	}
 
@@ -323,9 +630,18 @@ func main() {
 		os.Exit(1)
 	}
 	defer conn.CloseNow()
+	conn.SetReadLimit(4 << 20) // chat history can be a few hundred kB
 
 	fmt.Printf("Joined group %s as %s %s. Type `help` for commands.\n", *code, avatars[f.me.avatar], f.me.name)
 
+	write := func(m message) {
+		b, _ := json.Marshal(m)
+		wctx, c := context.WithTimeout(ctx, 5*time.Second)
+		defer c()
+		if err := conn.Write(wctx, websocket.MessageText, b); err != nil && ctx.Err() == nil {
+			fmt.Println("send failed:", err)
+		}
+	}
 	send := func() {
 		f.mu.Lock()
 		if f.silent {
@@ -334,11 +650,16 @@ func main() {
 		}
 		w := f.seal(f.next())
 		f.mu.Unlock()
-		b, _ := json.Marshal(message{Type: "put", Records: []wire{w}})
-		wctx, c := context.WithTimeout(ctx, 5*time.Second)
-		defer c()
-		if err := conn.Write(wctx, websocket.MessageText, b); err != nil && ctx.Err() == nil {
-			fmt.Println("send failed:", err)
+		write(message{Type: "put", Records: []wire{w}})
+	}
+	// Chat goes out even while silent: silence is about the position.
+	flushChat := func() {
+		f.mu.Lock()
+		out := f.outbox
+		f.outbox = nil
+		f.mu.Unlock()
+		if len(out) > 0 {
+			write(message{Type: "say", Messages: out})
 		}
 	}
 
@@ -355,7 +676,31 @@ func main() {
 				return
 			}
 			var m message
-			if json.Unmarshal(data, &m) != nil || m.Type != "records" {
+			if json.Unmarshal(data, &m) != nil {
+				continue
+			}
+			if m.Type == "chat" {
+				// History on connect and every new message, our own
+				// included (that's the server's receipt). Print each
+				// once; drop what we can't open (DMs between others).
+				f.mu.Lock()
+				var lines []string
+				for _, w := range m.Messages {
+					if f.seenChat[w.I] {
+						continue
+					}
+					if c, dm, ok := f.openChat(w); ok {
+						f.seenChat[w.I] = true
+						lines = append(lines, f.chatLine(c, dm, time.UnixMilli(w.T)))
+					}
+				}
+				f.mu.Unlock()
+				if len(lines) > 0 {
+					fmt.Printf("\n%s\n> ", strings.Join(lines, "\n"))
+				}
+				continue
+			}
+			if m.Type != "records" {
 				continue
 			}
 			f.mu.Lock()
@@ -449,6 +794,7 @@ func main() {
 			if reply != "" {
 				fmt.Println(reply)
 			}
+			flushChat()
 			send()
 		}
 	}
@@ -554,6 +900,76 @@ func (f *fake) command(line string) (string, bool) {
 			return "at needs `lat,lon`, like `at 51.5007,-0.1246`", false
 		}
 		f.anchor = &[2]float64{lat, lon}
+	case "up", "down":
+		v, err := num()
+		if err != nil {
+			return err.Error(), false
+		}
+		if cmd == "down" {
+			v = -v
+		}
+		f.altOffset = v
+	case "floor":
+		if arg == "none" {
+			f.me.floor = noFloor
+			break
+		}
+		v, err := num()
+		if err != nil {
+			return "floor needs a number or none, like `floor 2`", false
+		}
+		f.me.floor = clamp(int(v), -127, 127)
+	case "motion":
+		if arg == "auto" {
+			f.motionSet = -1
+			break
+		}
+		i := -1
+		for j, m := range motions {
+			if j > 0 && m == strings.ToLower(arg) {
+				i = j
+			}
+		}
+		if i < 0 {
+			return "motion needs still, walking, running, cycling, vehicle or auto", false
+		}
+		f.motionSet = i
+	case "say":
+		if arg == "" {
+			return "say needs a message, like `say hello`", false
+		}
+		w, _ := f.sealChat(arg, nil)
+		f.outbox = append(f.outbox, w)
+		return "", false // printed when the server echoes it
+	case "dm":
+		var to record
+		var ok bool
+		text := arg
+		switch {
+		case strings.HasPrefix(arg, "@"):
+			name, rest, _ := strings.Cut(arg[1:], " ")
+			if to, ok = f.memberNamed(name); !ok {
+				return fmt.Sprintf("Nobody called %q in the group. Type `who`.", name), false
+			}
+			text = strings.TrimSpace(rest)
+		case f.follow != "":
+			if to, ok = f.memberNamed(f.follow); !ok {
+				return fmt.Sprintf("%s isn't in the group yet.", f.follow), false
+			}
+		default:
+			if to, ok = f.target(); !ok {
+				return "No phone to message yet. Use `dm @Name <text>`.", false
+			}
+		}
+		if text == "" {
+			return "dm needs a message, like `dm on my way` or `dm @Robin hi`", false
+		}
+		w, err := f.sealChat(text, &to)
+		if err != nil {
+			return err.Error(), false
+		}
+		f.outbox = append(f.outbox, w)
+		return "", false
 	case "who":
 		var b strings.Builder
 		if len(f.others) == 0 {
@@ -563,6 +979,24 @@ func (f *fake) command(line string) (string, bool) {
 			fix := "no GPS fix"
 			if r.hasFix {
 				fix = fmt.Sprintf("%.5f,%.5f", r.lat, r.lon)
+			}
+			if r.hasAlt {
+				fix += fmt.Sprintf(" · alt %.0f m", r.altitude)
+				if r.altAccuracy >= 0 {
+					fix += fmt.Sprintf(" ±%.0f m", float64(r.altAccuracy)/100)
+				}
+				if f.me.hasAlt {
+					fix += ", " + heightPhrase(r.altitude-f.me.altitude, "me")
+				}
+			}
+			if r.floor != noFloor {
+				fix += fmt.Sprintf(" · floor %d", r.floor)
+			}
+			if r.motion > motionUnknown && r.motion < len(motions) {
+				fix += " · " + motions[r.motion]
+			}
+			if r.chatKey != nil {
+				fix += " · DMs ok"
 			}
 			age := time.Since(time.Unix(int64(r.timestamp), 0)).Round(time.Second)
 			fmt.Fprintf(&b, "%s %s · %s · seen %s ago\n", avatars[r.avatar%len(avatars)], r.name, fix, age)
@@ -589,6 +1023,13 @@ const help = `Commands:
   nogps / gps     send no position / send it again
   follow <name>   stand near this member instead of the first with GPS
   at <lat>,<lon>  stand near this spot instead of a phone (e.g. no GPS in the Simulator)
+  up <m>          stand this much higher than you (negative = lower)  up 6
+  down <m>        stand this much lower than you                    down 3
+  floor <n>       report this building floor, or "floor none"       floor 2
+  motion <what>   still walking running cycling vehicle, or auto (from walking speed)
+  say <text>      message the whole group                           say hi all
+  dm <text>       direct message to the phone it follows            dm on my way
+  dm @Name <text> direct message to someone else                    dm @Bob hi
   who             everyone in the group
   quit`
 

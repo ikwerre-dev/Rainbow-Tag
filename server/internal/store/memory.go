@@ -12,6 +12,8 @@ type Memory struct {
 	mu      sync.Mutex
 	groups  map[string]*Group // by ID
 	records map[string]map[string]Record
+	msgs    map[string][]Message // by group, oldest first
+	msgIDs  map[string]map[string]bool
 	Now     func() time.Time
 }
 
@@ -19,6 +21,8 @@ func NewMemory() *Memory {
 	return &Memory{
 		groups:  map[string]*Group{},
 		records: map[string]map[string]Record{},
+		msgs:    map[string][]Message{},
+		msgIDs:  map[string]map[string]bool{},
 		Now:     time.Now,
 	}
 }
@@ -30,8 +34,20 @@ func (m *Memory) expireLocked() int64 {
 		if g.ExpiresAt.Before(now) {
 			delete(m.groups, id)
 			delete(m.records, id)
+			delete(m.msgs, id)
+			delete(m.msgIDs, id)
 			n++
 		}
+	}
+	// Messages are appended in time order, so old ones are at the front.
+	cutoff := now.Add(-MessageTTL)
+	for id, list := range m.msgs {
+		i := 0
+		for i < len(list) && !list[i].Created.After(cutoff) {
+			delete(m.msgIDs[id], string(list[i].ID))
+			i++
+		}
+		m.msgs[id] = list[i:]
 	}
 	return n
 }
@@ -66,6 +82,7 @@ func (m *Memory) CreateGroup(_ context.Context, g Group) (Group, error) {
 	ng := Group{ID: g.ID, Code: code, Key: append([]byte(nil), g.Key...), ExpiresAt: m.Now().Add(GroupTTL)}
 	m.groups[g.ID] = &ng
 	m.records[g.ID] = map[string]Record{}
+	m.msgIDs[g.ID] = map[string]bool{}
 	return ng, nil
 }
 
@@ -137,4 +154,49 @@ func (m *Memory) DeleteExpired(context.Context) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.expireLocked(), nil
+}
+
+func (m *Memory) AddMessages(_ context.Context, groupID string, msgs []Message) ([]Message, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	g, ok := m.groups[groupID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	seen := m.msgIDs[groupID]
+	var accepted []Message
+	for _, msg := range msgs {
+		if seen[string(msg.ID)] {
+			continue
+		}
+		seen[string(msg.ID)] = true
+		msg.Created = m.Now()
+		m.msgs[groupID] = append(m.msgs[groupID], msg)
+		accepted = append(accepted, msg)
+	}
+	if len(accepted) > 0 {
+		if min := m.Now().Add(ActivityTTL); g.ExpiresAt.Before(min) {
+			g.ExpiresAt = min
+		}
+	}
+	return accepted, nil
+}
+
+func (m *Memory) RecentMessages(_ context.Context, groupID string) ([]Message, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.groups[groupID]; !ok {
+		return nil, ErrNotFound
+	}
+	cutoff := m.Now().Add(-MessageTTL)
+	var out []Message
+	for _, msg := range m.msgs[groupID] {
+		if msg.Created.After(cutoff) {
+			out = append(out, msg)
+		}
+	}
+	if len(out) > RecentLimit {
+		out = out[len(out)-RecentLimit:]
+	}
+	return out, nil
 }

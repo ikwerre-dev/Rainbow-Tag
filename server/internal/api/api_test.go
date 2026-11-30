@@ -210,3 +210,153 @@ func TestWSTokenFixture(t *testing.T) {
 		t.Fatalf("WSToken = %s, want %s", got, want)
 	}
 }
+
+// peer reads a connection's frames in the background, because a Read that
+// times out closes the connection and some tests wait for silence.
+type peer struct {
+	conn   *websocket.Conn
+	frames chan incoming
+}
+
+func dialPeer(t *testing.T, ts *httptest.Server, g testGroup) *peer {
+	t.Helper()
+	c, _, err := dial(t, ts, g, WSToken(g.key, g.id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.CloseNow() })
+	p := &peer{conn: c, frames: make(chan incoming, 64)}
+	go func() {
+		defer close(p.frames)
+		for {
+			_, data, err := c.Read(context.Background())
+			if err != nil {
+				return
+			}
+			var m incoming
+			json.Unmarshal(data, &m)
+			p.frames <- m
+		}
+	}()
+	return p
+}
+
+func (p *peer) next(t *testing.T) incoming {
+	t.Helper()
+	select {
+	case m, ok := <-p.frames:
+		if !ok {
+			t.Fatal("connection closed")
+		}
+		return m
+	case <-time.After(3 * time.Second):
+		t.Fatal("no frame")
+	}
+	return incoming{}
+}
+
+// chat reads the next frame, which must be a "chat" one.
+func (p *peer) chat(t *testing.T) []wireChat {
+	t.Helper()
+	m := p.next(t)
+	if m.Type != "chat" {
+		t.Fatalf("frame %+v, want chat", m)
+	}
+	return m.Messages
+}
+
+// quiet fails if a frame arrives within a short wait.
+func (p *peer) quiet(t *testing.T) {
+	t.Helper()
+	select {
+	case m := <-p.frames:
+		t.Fatalf("unexpected frame %+v", m)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func (p *peer) say(t *testing.T, msgs ...wireChat) {
+	t.Helper()
+	data, _ := json.Marshal(incoming{Type: "say", Messages: msgs})
+	if err := p.conn.Write(context.Background(), websocket.MessageText, data); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func chatID(n int) string { return fmt.Sprintf("%016x", n) }
+
+func TestChat(t *testing.T) {
+	_, ts := newTestServer(t)
+	g := createGroup(t, ts, "")
+
+	a := dialPeer(t, ts, g)
+	if m := a.next(t); m.Type != "records" {
+		t.Fatalf("first frame %+v, want records", m)
+	}
+	a.quiet(t) // no chat history yet
+
+	b := dialPeer(t, ts, g)
+	b.next(t)
+
+	// A new message reaches everyone, the sender included.
+	before := time.Now().UnixMilli()
+	a.say(t, wireChat{I: chatID(1), D: sealed("hello")})
+	for name, p := range map[string]*peer{"a": a, "b": b} {
+		got := p.chat(t)
+		if len(got) != 1 || got[0].I != chatID(1) || got[0].D != sealed("hello") || got[0].T < before {
+			t.Fatalf("%s got %+v", name, got)
+		}
+	}
+
+	// A duplicate ID is ignored; bad input is dropped.
+	a.say(t, wireChat{I: chatID(1), D: sealed("again")})
+	a.say(t,
+		wireChat{I: "0011", D: sealed("short id")},
+		wireChat{I: "zz11223344556677", D: sealed("not hex")},
+		wireChat{I: chatID(2), D: "not base64!"},
+		wireChat{I: chatID(3), D: base64.StdEncoding.EncodeToString(make([]byte, minSealed-1))},
+		wireChat{I: chatID(4), D: base64.StdEncoding.EncodeToString(make([]byte, maxChatSealed+1))},
+	)
+	var tooMany []wireChat
+	for i := 0; i < maxSay+1; i++ {
+		tooMany = append(tooMany, wireChat{I: chatID(100 + i), D: sealed("x")})
+	}
+	a.say(t, tooMany...)
+	b.quiet(t)
+
+	// A new connection gets the records, then the history oldest first.
+	a.say(t, wireChat{I: chatID(5), D: sealed("second")})
+	b.chat(t)
+	c := dialPeer(t, ts, g)
+	if m := c.next(t); m.Type != "records" {
+		t.Fatalf("first frame %+v, want records", m)
+	}
+	if got := c.chat(t); len(got) != 2 || got[0].I != chatID(1) || got[1].I != chatID(5) {
+		t.Fatalf("history = %+v, want messages 1 and 5", got)
+	}
+}
+
+func TestChatRateLimit(t *testing.T) {
+	_, ts := newTestServer(t)
+	g := createGroup(t, ts, "")
+	a := dialPeer(t, ts, g)
+	a.next(t)
+
+	// 16 at once: only the burst of 10 gets through.
+	var msgs []wireChat
+	for i := 0; i < maxSay; i++ {
+		msgs = append(msgs, wireChat{I: chatID(i), D: sealed("x")})
+	}
+	a.say(t, msgs...)
+	if got := a.chat(t); len(got) != sayBurst {
+		t.Fatalf("accepted %d, want %d", len(got), sayBurst)
+	}
+	a.say(t, wireChat{I: chatID(99), D: sealed("x")})
+	a.quiet(t)
+
+	// 200 ms later at 5 a second, the bucket holds one again.
+	a.say(t, wireChat{I: chatID(100), D: sealed("x")})
+	if got := a.chat(t); len(got) != 1 || got[0].I != chatID(100) {
+		t.Fatalf("after refill got %+v", got)
+	}
+}

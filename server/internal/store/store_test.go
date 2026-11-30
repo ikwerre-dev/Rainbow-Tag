@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 )
 
 func randomID(t *testing.T) string {
@@ -25,8 +26,11 @@ func randomKey() []byte {
 
 func member(n byte) []byte { return []byte{n, 0, 0, 0, 0, 0, 0, 1} }
 
-// suite runs the same behaviour checks against every Store.
-func suite(t *testing.T, s Store) {
+func msgID(n int) []byte { return []byte{byte(n >> 8), byte(n), 0, 0, 0, 0, 0, 9} }
+
+// suite runs the same behaviour checks against every Store. age makes every
+// message of a group look older than MessageTTL.
+func suite(t *testing.T, s Store, age func(t *testing.T, groupID string)) {
 	ctx := context.Background()
 
 	t.Run("create is idempotent and rejects another key", func(t *testing.T) {
@@ -133,9 +137,93 @@ func suite(t *testing.T, s Store) {
 			t.Fatalf("err = %v, want ErrNotFound", err)
 		}
 	})
+
+	t.Run("messages drop duplicates and come back oldest first", func(t *testing.T) {
+		id := randomID(t)
+		if _, err := s.CreateGroup(ctx, Group{ID: id, Key: randomKey()}); err != nil {
+			t.Fatal(err)
+		}
+		acc, err := s.AddMessages(ctx, id, []Message{{ID: msgID(1), Data: []byte("one")}, {ID: msgID(2), Data: []byte("two")}})
+		if err != nil || len(acc) != 2 || acc[0].Created.IsZero() {
+			t.Fatalf("first add = %+v, %v", acc, err)
+		}
+		acc, err = s.AddMessages(ctx, id, []Message{{ID: msgID(2), Data: []byte("again")}, {ID: msgID(3), Data: []byte("three")}})
+		if err != nil || len(acc) != 1 || !bytes.Equal(acc[0].ID, msgID(3)) {
+			t.Fatalf("second add = %+v, %v; want only message 3", acc, err)
+		}
+		recent, err := s.RecentMessages(ctx, id)
+		if err != nil || len(recent) != 3 {
+			t.Fatalf("RecentMessages = %d, %v", len(recent), err)
+		}
+		for i, want := range []string{"one", "two", "three"} {
+			if string(recent[i].Data) != want {
+				t.Fatalf("message %d = %q, want %q", i, recent[i].Data, want)
+			}
+		}
+		// Another group can reuse the ID.
+		other := randomID(t)
+		s.CreateGroup(ctx, Group{ID: other, Key: randomKey()})
+		if acc, err := s.AddMessages(ctx, other, []Message{{ID: msgID(1), Data: []byte("x")}}); err != nil || len(acc) != 1 {
+			t.Fatalf("other group add = %d, %v", len(acc), err)
+		}
+	})
+
+	t.Run("recent messages are capped to the newest", func(t *testing.T) {
+		id := randomID(t)
+		s.CreateGroup(ctx, Group{ID: id, Key: randomKey()})
+		var msgs []Message
+		for i := 0; i < RecentLimit+5; i++ {
+			msgs = append(msgs, Message{ID: msgID(i), Data: []byte(fmt.Sprint(i))})
+		}
+		if _, err := s.AddMessages(ctx, id, msgs); err != nil {
+			t.Fatal(err)
+		}
+		recent, err := s.RecentMessages(ctx, id)
+		if err != nil || len(recent) != RecentLimit {
+			t.Fatalf("RecentMessages = %d, %v; want %d", len(recent), err, RecentLimit)
+		}
+		if string(recent[0].Data) != "5" || string(recent[RecentLimit-1].Data) != fmt.Sprint(RecentLimit+4) {
+			t.Fatalf("first %q last %q; want the newest %d", recent[0].Data, recent[RecentLimit-1].Data, RecentLimit)
+		}
+	})
+
+	t.Run("old messages are hidden and purged", func(t *testing.T) {
+		id := randomID(t)
+		s.CreateGroup(ctx, Group{ID: id, Key: randomKey()})
+		s.AddMessages(ctx, id, []Message{{ID: msgID(1), Data: []byte("old")}})
+		age(t, id)
+		if recent, err := s.RecentMessages(ctx, id); err != nil || len(recent) != 0 {
+			t.Fatalf("RecentMessages = %d, %v; want none", len(recent), err)
+		}
+		if _, err := s.DeleteExpired(ctx); err != nil {
+			t.Fatal(err)
+		}
+		// Purged, so the same ID is new again.
+		if acc, err := s.AddMessages(ctx, id, []Message{{ID: msgID(1), Data: []byte("new")}}); err != nil || len(acc) != 1 {
+			t.Fatalf("re-add after purge = %d, %v", len(acc), err)
+		}
+	})
+
+	t.Run("messages to unknown group", func(t *testing.T) {
+		if _, err := s.AddMessages(ctx, randomID(t), nil); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("add err = %v, want ErrNotFound", err)
+		}
+		if _, err := s.RecentMessages(ctx, randomID(t)); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("recent err = %v, want ErrNotFound", err)
+		}
+	})
 }
 
-func TestMemory(t *testing.T) { suite(t, NewMemory()) }
+func TestMemory(t *testing.T) {
+	m := NewMemory()
+	suite(t, m, func(t *testing.T, groupID string) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		for i := range m.msgs[groupID] {
+			m.msgs[groupID][i].Created = m.Now().Add(-MessageTTL - time.Minute)
+		}
+	})
+}
 
 func TestPostgres(t *testing.T) {
 	url := os.Getenv("RAINBOWTAG_TEST_DATABASE_URL")
@@ -147,5 +235,11 @@ func TestPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pg.Close()
-	suite(t, pg)
+	suite(t, pg, func(t *testing.T, groupID string) {
+		if _, err := pg.pool.Exec(context.Background(), `
+			UPDATE messages SET created_at = now() - interval '49 hours'
+			WHERE group_id = $1::uuid`, groupID); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

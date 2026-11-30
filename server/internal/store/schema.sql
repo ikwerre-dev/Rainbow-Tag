@@ -16,3 +16,13 @@ CREATE TABLE IF NOT EXISTS records (
 );
 
 CREATE INDEX IF NOT EXISTS groups_expires_at ON groups (expires_at);
+
+CREATE TABLE IF NOT EXISTS messages (
+    group_id    uuid        NOT NULL REFERENCES groups (id) ON DELETE CASCADE,
+    msg_id      bytea       NOT NULL,
+    data        bytea       NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (group_id, msg_id)
+);
+
+CREATE INDEX IF NOT EXISTS messages_group_created ON messages (group_id, created_at);

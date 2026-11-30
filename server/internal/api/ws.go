@@ -22,6 +22,10 @@ const (
 	maxSealed     = 256
 	minSealed     = 12 + 16 // nonce + tag
 	maxPutRecords = 128
+	maxChatSealed = 1024
+	maxSay        = 16              // messages per "say"
+	sayBurst      = 10              // chat rate limit per connection: 10 at once,
+	sayRefill     = 2 * time.Second // refilled over 2 s = 5 a second
 	pingEvery     = 30 * time.Second
 	writeTimeout  = 10 * time.Second
 )
@@ -35,6 +39,26 @@ type wireRecord struct {
 type message struct {
 	Type    string       `json:"type"`
 	Records []wireRecord `json:"records"`
+}
+
+// wireChat is one chat message: ID in hex, sealed bytes in base64, and the
+// time the server accepted it in unix milliseconds (only server → client).
+type wireChat struct {
+	I string `json:"i"`
+	D string `json:"d"`
+	T int64  `json:"t,omitempty"`
+}
+
+type chatMessage struct {
+	Type     string     `json:"type"`
+	Messages []wireChat `json:"messages"`
+}
+
+// incoming is any client frame: "put" uses Records, "say" uses Messages.
+type incoming struct {
+	Type     string       `json:"type"`
+	Records  []wireRecord `json:"records"`
+	Messages []wireChat   `json:"messages"`
 }
 
 func toWire(recs []store.Record) []wireRecord {
@@ -55,6 +79,26 @@ func fromWire(w wireRecord) (store.Record, bool) {
 		return store.Record{}, false
 	}
 	return store.Record{Member: member, Seq: w.S, Data: data}, true
+}
+
+func chatToWire(msgs []store.Message) []wireChat {
+	out := make([]wireChat, len(msgs))
+	for i, m := range msgs {
+		out[i] = wireChat{I: hex.EncodeToString(m.ID), D: base64.StdEncoding.EncodeToString(m.Data), T: m.Created.UnixMilli()}
+	}
+	return out
+}
+
+func chatFromWire(w wireChat) (store.Message, bool) {
+	id, err := hex.DecodeString(w.I)
+	if err != nil || len(id) != 8 {
+		return store.Message{}, false
+	}
+	data, err := base64.StdEncoding.DecodeString(w.D)
+	if err != nil || len(data) < minSealed || len(data) > maxChatSealed {
+		return store.Message{}, false
+	}
+	return store.Message{ID: id, Data: data}, true
 }
 
 func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
@@ -95,49 +139,103 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	// Join before reading the snapshot so no write between the two is
-	// missed. A record may arrive twice; clients keep the highest seq.
+	// missed. A record or message may arrive twice; clients keep the
+	// highest seq and drop message IDs they already have.
 	s.hub.join(g.ID, c)
 	snapshot, err := s.Store.Records(ctx, g.ID)
 	if err != nil {
 		s.Log.Error("ws snapshot", "err", err)
 		return
 	}
-	first, _ := json.Marshal(message{Type: "records", Records: toWire(snapshot)})
-	select {
-	case c.send <- first:
-	case <-ctx.Done():
+	history, err := s.Store.RecentMessages(ctx, g.ID)
+	if err != nil {
+		s.Log.Error("ws chat history", "err", err)
 		return
+	}
+	first, _ := json.Marshal(message{Type: "records", Records: toWire(snapshot)})
+	frames := [][]byte{first}
+	if len(history) > 0 {
+		chat, _ := json.Marshal(chatMessage{Type: "chat", Messages: chatToWire(history)})
+		frames = append(frames, chat)
+	}
+	for _, f := range frames {
+		select {
+		case c.send <- f:
+		case <-ctx.Done():
+			return
+		}
 	}
 
 	go s.writeLoop(ctx, conn, c)
 
+	says := newRateLimiter(sayBurst, sayRefill)
 	for {
 		_, data, err := conn.Read(ctx)
 		if err != nil {
 			return
 		}
-		var msg message
-		if json.Unmarshal(data, &msg) != nil || msg.Type != "put" || len(msg.Records) > maxPutRecords {
+		var msg incoming
+		if json.Unmarshal(data, &msg) != nil {
 			continue
 		}
-		recs := make([]store.Record, 0, len(msg.Records))
-		for _, wr := range msg.Records {
-			if rec, ok := fromWire(wr); ok {
-				recs = append(recs, rec)
-			}
+		switch msg.Type {
+		case "put":
+			s.put(ctx, g.ID, c, msg.Records)
+		case "say":
+			s.say(ctx, g.ID, msg.Messages, says)
 		}
-		if len(recs) == 0 {
-			continue
+	}
+}
+
+func (s *Server) put(ctx context.Context, groupID string, c *client, wrs []wireRecord) {
+	if len(wrs) > maxPutRecords {
+		return
+	}
+	recs := make([]store.Record, 0, len(wrs))
+	for _, wr := range wrs {
+		if rec, ok := fromWire(wr); ok {
+			recs = append(recs, rec)
 		}
-		accepted, err := s.Store.PutRecords(ctx, g.ID, recs)
-		if err != nil {
-			s.Log.Error("ws put", "err", err)
-			continue
+	}
+	if len(recs) == 0 {
+		return
+	}
+	accepted, err := s.Store.PutRecords(ctx, groupID, recs)
+	if err != nil {
+		s.Log.Error("ws put", "err", err)
+		return
+	}
+	if len(accepted) > 0 {
+		out, _ := json.Marshal(message{Type: "records", Records: toWire(accepted)})
+		s.hub.broadcast(groupID, out, c)
+	}
+}
+
+// say stores new chat messages and sends them to every connection of the
+// group, the sender's included: the echo is its delivery receipt. Messages
+// over the connection's rate limit are dropped.
+func (s *Server) say(ctx context.Context, groupID string, wms []wireChat, limit *rateLimiter) {
+	if len(wms) > maxSay {
+		return
+	}
+	msgs := make([]store.Message, 0, len(wms))
+	for _, wm := range wms {
+		m, ok := chatFromWire(wm)
+		if ok && limit.allow("") {
+			msgs = append(msgs, m)
 		}
-		if len(accepted) > 0 {
-			out, _ := json.Marshal(message{Type: "records", Records: toWire(accepted)})
-			s.hub.broadcast(g.ID, out, c)
-		}
+	}
+	if len(msgs) == 0 {
+		return
+	}
+	accepted, err := s.Store.AddMessages(ctx, groupID, msgs)
+	if err != nil {
+		s.Log.Error("ws say", "err", err)
+		return
+	}
+	if len(accepted) > 0 {
+		out, _ := json.Marshal(chatMessage{Type: "chat", Messages: chatToWire(accepted)})
+		s.hub.broadcast(groupID, out, nil)
 	}
 }
 
@@ -172,7 +270,7 @@ type client struct {
 	cancel context.CancelFunc
 }
 
-// hub fans accepted records out to the other connections of a group.
+// hub fans accepted records and messages out to the connections of a group.
 // It is in-process; running several server instances needs Postgres
 // LISTEN/NOTIFY or similar in front of it.
 type hub struct {
@@ -200,6 +298,8 @@ func (h *hub) leave(group string, c *client) {
 	}
 }
 
+// broadcast sends msg to every connection of the group except `except`
+// (nil sends to all).
 func (h *hub) broadcast(group string, msg []byte, except *client) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
