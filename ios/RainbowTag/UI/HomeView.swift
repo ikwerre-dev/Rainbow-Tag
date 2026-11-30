@@ -14,6 +14,9 @@ struct HomeView: View {
     @State private var sharing = false
     @State private var camera: MapCameraPosition = .userLocation(fallback: .automatic)
     @State private var path = NavigationPath()
+    /// How far the list is pulled down past the top, so the map can stretch.
+    @State private var pull: CGFloat = 0
+    private let mapHeight: CGFloat = 380
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -28,6 +31,11 @@ struct HomeView: View {
                             friends(now: context.date)
                         }
                     }
+                }
+                .onScrollGeometryChange(for: CGFloat.self) { geo in
+                    -(geo.contentOffset.y + geo.contentInsets.top)
+                } action: { _, value in
+                    pull = max(0, value)
                 }
                 .ignoresSafeArea(edges: engine.peers.isEmpty ? [] : .top)
                 .background(Color(.systemGroupedBackground))
@@ -69,7 +77,8 @@ struct HomeView: View {
         }
         .mapStyle(.standard(emphasis: .muted, pointsOfInterest: .excludingAll))
         .mapControls { }
-        .frame(height: 380)
+        // Pulling down stretches the map from the top instead of moving it.
+        .frame(height: mapHeight + pull)
         .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 36, bottomTrailingRadius: 36, style: .continuous))
         .overlay(alignment: .top) {
             HStack {
@@ -109,6 +118,9 @@ struct HomeView: View {
             .padding(16)
             .accessibilityLabel("Show me")
         }
+        // Keep its slot in the list fixed and let the extra height grow
+        // upward, so the top stays pinned under the status bar.
+        .frame(height: mapHeight, alignment: .bottom)
     }
 
     private func friends(now: Date) -> some View {
