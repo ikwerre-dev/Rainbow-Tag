@@ -323,3 +323,37 @@ final class ChatFrameTests: XCTestCase {
         XCTAssertTrue(ChatFrame.split(id: id, sealed: Data(count: 2000), hops: 0, groupTag: tag, maxLength: 182).isEmpty)
     }
 }
+
+final class PublicModeTests: XCTestCase {
+    func testCardRoundTripRoundsPosition() throws {
+        let key = Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation
+        let card = PublicCard(publicKey: key, timestamp: 1_700_000_000, latitude: 51.500712, longitude: -0.124634,
+                              avatar: 4, name: "Zoe", bio: "Here for the DJ 🎧")
+        let d = try XCTUnwrap(PublicCard.decode(card.encoded()))
+        XCTAssertEqual(d.name, "Zoe")
+        XCTAssertEqual(d.bio, "Here for the DJ 🎧")
+        XCTAssertEqual(d.latitude!, 51.501, accuracy: 1e-9)  // ~100 m, never exact
+        XCTAssertEqual(d.longitude!, -0.125, accuracy: 1e-9)
+        XCTAssertEqual(d.publicID, PublicKeys.id(of: key))
+        XCTAssertEqual(PublicCardFrame.card(from: PublicCardFrame.bytes(card))?.name, "Zoe")
+    }
+
+    func testPublicDMOpensOnlyForRecipient() throws {
+        let a = PublicKeys(privateKey: .init()), b = PublicKeys(privateKey: .init()), c = PublicKeys(privateKey: .init())
+        let m = ChatMessage(id: Data.random(8), from: a.id, to: b.id, timestamp: 1, text: "nice shoes")
+        let payload = try XCTUnwrap(a.seal(m, to: b.publicKey))
+        XCTAssertEqual(payload.prefix(32), a.publicKey)
+        XCTAssertEqual(b.open(id: m.id, payload: payload)?.message.text, "nice shoes")
+        XCTAssertNil(c.open(id: m.id, payload: payload))
+        XCTAssertNil(a.open(id: m.id, payload: payload)) // own messages are matched by ID instead
+    }
+
+    func testGeohash() {
+        // Reference value from the original geohash description.
+        XCTAssertEqual(Geohash.encode(latitude: 57.64911, longitude: 10.40744, precision: 11), "u4pruydqqvj")
+        let cells = Geohash.neighbourhood(latitude: 51.5007, longitude: -0.1246)
+        XCTAssertEqual(cells.count, 9)
+        XCTAssertEqual(cells.first, Geohash.encode(latitude: 51.5007, longitude: -0.1246))
+        XCTAssertEqual(Set(cells).count, 9)
+    }
+}

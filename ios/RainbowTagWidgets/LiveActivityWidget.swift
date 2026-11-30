@@ -13,7 +13,8 @@ typealias Friend = TagActivityAttributes.Friend
 typealias Finding = TagActivityAttributes.Finding
 
 /// Lock screen card and Dynamic Island for a Rainbow Tag session: your
-/// nearest friends, or the one you're finding.
+/// nearest friends, or the one you're finding. Uses the system's own
+/// background so it sits naturally on any Lock Screen.
 struct TagLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: TagActivityAttributes.self) { context in
@@ -22,64 +23,74 @@ struct TagLiveActivity: Widget {
                     FindingCard(finding: finding, isStale: context.isStale)
                         .widgetURL(finding.friend.url)
                 } else {
-                    NearestCard(state: context.state, code: context.attributes.groupCode, isStale: context.isStale)
+                    NearestCard(state: context.state, isStale: context.isStale)
+                        .widgetURL(context.state.nearest.first?.url)
                 }
             }
-            .activityBackgroundTint(Color.black.opacity(0.82))
-            .activitySystemActionForegroundColor(.white)
+            .activitySystemActionForegroundColor(.primary)
         } dynamicIsland: { context in
             let state = context.state
             let lead = state.finding?.friend ?? state.nearest.first
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    if let finding = state.finding {
-                        AvatarRing(emoji: finding.friend.emoji, size: 46, glowing: finding.friend.isHere)
-                            .padding(.leading, 4)
+                    if let lead {
+                        AvatarRing(emoji: lead.emoji, size: 52, glowing: lead.isHere)
+                            .padding(.leading, 6)
                     }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     if let finding = state.finding {
-                        DirectionDial(finding: finding, size: 46).padding(.trailing, 4)
+                        DirectionDial(finding: finding, size: 52).padding(.trailing, 6)
+                    } else if let lead {
+                        DistanceText(friend: lead, size: 30)
+                            .padding(.trailing, 8)
+                            .frame(maxHeight: .infinity)
                     }
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    if let finding = state.finding {
+                    if let lead {
                         VStack(spacing: 2) {
-                            Text(finding.friend.name).font(.headline).lineLimit(1)
-                            StatusLine(finding: finding, isStale: context.isStale)
+                            Text(lead.name).font(.headline).lineLimit(1)
+                            Text(subtitle(lead, finding: state.finding))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
+                    } else {
+                        Text("Waiting for friends").font(.headline)
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    if let finding = state.finding {
-                        VStack(spacing: 10) {
+                    VStack(spacing: 10) {
+                        if let finding = state.finding {
                             HStack(alignment: .lastTextBaseline) {
-                                DistanceText(friend: finding.friend, size: 34)
-                                if let vertical = finding.friend.vertical {
-                                    Text(vertical)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.white.opacity(0.7))
-                                }
+                                DistanceText(friend: finding.friend, size: 30)
                                 Spacer()
-                                StopButton()
+                                Text(finding.directionText)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
                             }
-                            ClosenessBar(closeness: finding.friend.closeness)
                         }
-                        .padding(.horizontal, 6)
-                        .padding(.top, 4)
-                    } else {
-                        NearestList(friends: state.nearest, rowHeight: 34)
-                            .padding(.horizontal, 6)
+                        if let lead { ClosenessBar(closeness: lead.closeness, height: 6) }
+                        HStack(spacing: 6) {
+                            if state.finding == nil {
+                                OthersRow(friends: Array(state.nearest.dropFirst()), total: state.total)
+                            }
+                            Spacer(minLength: 0)
+                            StopButton()
+                        }
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.top, 4)
                 }
             } compactLeading: {
                 if let lead {
                     Text(lead.emoji)
-                        .font(.system(size: 16))
-                        .frame(width: 22, height: 22)
-                        .overlay(Circle().stroke(Rainbow.angular, lineWidth: 1.5))
+                        .font(.system(size: 15))
+                        .frame(width: 24, height: 24)
+                        .overlay(Circle().strokeBorder(Rainbow.angular, lineWidth: 2))
                 } else {
-                    Circle().stroke(Rainbow.angular, lineWidth: 2).frame(width: 18, height: 18)
+                    Circle().strokeBorder(Rainbow.angular, lineWidth: 2.5).frame(width: 18, height: 18)
                 }
             } compactTrailing: {
                 Text(lead?.shortDistance ?? "\(state.total)")
@@ -90,12 +101,17 @@ struct TagLiveActivity: Widget {
             } minimal: {
                 Text(lead?.emoji ?? "🌈")
                     .font(.system(size: 14))
-                    .frame(width: 22, height: 22)
-                    .overlay(Circle().stroke(Rainbow.angular, lineWidth: 1.5))
+                    .frame(width: 24, height: 24)
+                    .overlay(Circle().strokeBorder(Rainbow.angular, lineWidth: 2))
             }
-            .widgetURL(state.finding?.friend.url ?? lead?.url)
+            .widgetURL(lead?.url)
             .keylineTint(Rainbow.colors[4])
         }
+    }
+
+    private func subtitle(_ friend: Friend, finding: Finding?) -> String {
+        if let finding { return [finding.source, friend.vertical].compactMap { $0 }.joined(separator: " · ") }
+        return friend.vertical ?? "Nearest friend"
     }
 }
 
@@ -103,64 +119,78 @@ struct TagLiveActivity: Widget {
 
 private struct NearestCard: View {
     let state: TagActivityAttributes.ContentState
-    let code: String
     let isStale: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Circle().fill(Rainbow.angular).frame(width: 10, height: 10)
-                Text(state.total == 0 ? "Waiting for friends" : "Nearest of \(state.total)")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Text(code)
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.5))
-                StopButton()
-            }
-            if state.nearest.isEmpty {
-                Text("They'll appear here when they join.")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.6))
+        VStack(spacing: 14) {
+            if let lead = state.nearest.first {
+                HStack(spacing: 14) {
+                    AvatarRing(emoji: lead.emoji, size: 52, glowing: lead.isHere)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(lead.isHere ? "\(lead.name) is right here" : lead.name)
+                            .font(.headline)
+                            .lineLimit(1)
+                        Text(isStale ? "Signal lost" : (lead.vertical.map { "Nearest · \($0)" } ?? "Nearest friend"))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    DistanceText(friend: lead, size: 38)
+                }
+                ClosenessBar(closeness: lead.closeness, height: 6)
+                if state.nearest.count > 1 || state.total > state.nearest.count {
+                    HStack {
+                        OthersRow(friends: Array(state.nearest.dropFirst()), total: state.total)
+                        Spacer(minLength: 0)
+                    }
+                }
             } else {
-                NearestList(friends: state.nearest, rowHeight: 38)
+                HStack(spacing: 14) {
+                    Circle().strokeBorder(Rainbow.angular, lineWidth: 4).frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Rainbow Tag is live").font(.headline)
+                        Text("Your friends appear here when they join.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
             }
         }
-        .padding(16)
-        .foregroundStyle(.white)
+        .padding(18)
         .opacity(isStale ? 0.6 : 1)
     }
 }
 
-/// Rows of avatar, name, distance and a small closeness bar. Each row
-/// opens that friend's finder.
-private struct NearestList: View {
+/// "🐼 Bo 180 m  🦁 Cy 1.3 km  +2": everyone after the nearest, as capsules.
+private struct OthersRow: View {
     let friends: [Friend]
-    let rowHeight: CGFloat
+    let total: Int
 
     var body: some View {
-        VStack(spacing: 8) {
+        HStack(spacing: 6) {
             ForEach(friends) { friend in
                 Link(destination: friend.url) {
-                    HStack(spacing: 10) {
-                        AvatarRing(emoji: friend.emoji, size: rowHeight, glowing: friend.isHere)
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Text(friend.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                if let vertical = friend.vertical {
-                                    Text(vertical)
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.white.opacity(0.6))
-                                }
-                            }
-                            ClosenessBar(closeness: friend.closeness, height: 4)
-                        }
+                    HStack(spacing: 5) {
+                        Text(friend.emoji).font(.system(size: 13))
+                        Text(friend.name).font(.caption.weight(.semibold)).lineLimit(1)
                         Text(friend.shortDistance)
-                            .font(.system(.headline, design: .rounded).weight(.bold).monospacedDigit())
-                            .contentTransition(.numericText())
-                            .frame(minWidth: 56, alignment: .trailing)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.primary.opacity(0.08), in: Capsule())
                 }
+            }
+            let rest = total - friends.count - 1
+            if rest > 0 {
+                Text("+\(rest)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(.primary.opacity(0.08), in: Capsule())
             }
         }
     }
@@ -174,34 +204,23 @@ private struct FindingCard: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            HStack(spacing: 12) {
-                AvatarRing(emoji: finding.friend.emoji, size: 48, glowing: finding.friend.isHere)
+            HStack(spacing: 14) {
+                DirectionDial(finding: finding, size: 56)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(finding.friend.isHere ? "You found \(finding.friend.name)" : "Finding \(finding.friend.name)")
-                        .font(.headline)
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(finding.friend.emoji)
+                        Text(finding.friend.isHere ? "You found \(finding.friend.name)" : finding.friend.name)
+                            .font(.headline)
+                            .lineLimit(1)
+                    }
                     StatusLine(finding: finding, isStale: isStale)
                 }
                 Spacer(minLength: 8)
-                DirectionDial(finding: finding, size: 48)
+                DistanceText(friend: finding.friend, size: 38)
             }
-
-            HStack(alignment: .lastTextBaseline) {
-                DistanceText(friend: finding.friend, size: 40)
-                Spacer()
-                Text([finding.directionText, finding.friend.vertical].compactMap { $0 }.joined(separator: " · "))
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.7))
-                    .lineLimit(1)
-            }
-
-            HStack(spacing: 12) {
-                ClosenessBar(closeness: finding.friend.closeness)
-                StopButton()
-            }
+            ClosenessBar(closeness: finding.friend.closeness, height: 6)
         }
-        .padding(16)
-        .foregroundStyle(.white)
+        .padding(18)
         .opacity(isStale ? 0.6 : 1)
     }
 }
@@ -218,8 +237,8 @@ private struct AvatarRing: View {
         Text(emoji)
             .font(.system(size: size * 0.5))
             .frame(width: size, height: size)
-            .background(Circle().fill(.white.opacity(0.1)))
-            .overlay(Circle().stroke(Rainbow.angular, lineWidth: max(1.5, size * 0.06)))
+            .background(Circle().fill(.primary.opacity(0.08)))
+            .overlay(Circle().strokeBorder(Rainbow.angular, lineWidth: max(2, size * 0.06)))
             .shadow(color: glowing ? Rainbow.colors[3].opacity(0.8) : .clear, radius: 8)
     }
 }
@@ -231,8 +250,8 @@ private struct DirectionDial: View {
 
     var body: some View {
         ZStack {
-            Circle().fill(.white.opacity(0.1))
-            Circle().stroke(.white.opacity(0.18), lineWidth: 1)
+            Circle().fill(.primary.opacity(0.08))
+            Circle().strokeBorder(Rainbow.angular, lineWidth: 2).opacity(0.5)
             if finding.friend.isHere {
                 Image(systemName: "sparkles")
                     .font(.system(size: size * 0.42, weight: .bold))
@@ -245,7 +264,7 @@ private struct DirectionDial: View {
             } else {
                 Image(systemName: "dot.radiowaves.left.and.right")
                     .font(.system(size: size * 0.36, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(.secondary)
             }
         }
         .frame(width: size, height: size)
@@ -271,9 +290,8 @@ private struct DistanceText: View {
                     .contentTransition(.numericText())
                 Text(parts.unit)
                     .font(.system(size: size * 0.45, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(.secondary)
             }
-            .foregroundStyle(.white)
         }
     }
 }
@@ -295,8 +313,8 @@ private struct StatusLine: View {
                 }
             }
         }
-        .font(.caption.weight(.medium))
-        .foregroundStyle(.white.opacity(0.65))
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
         .lineLimit(1)
     }
 }
@@ -309,7 +327,7 @@ private struct ClosenessBar: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.14))
+                Capsule().fill(.primary.opacity(0.1))
                 Capsule()
                     .fill(Rainbow.linear)
                     .frame(width: max(height, geo.size.width * closeness))
@@ -323,13 +341,13 @@ private struct ClosenessBar: View {
 private struct StopButton: View {
     var body: some View {
         Button(intent: StopSessionIntent()) {
-            Image(systemName: "xmark")
-                .font(.system(size: 12, weight: .bold))
-                .frame(width: 28, height: 28)
-                .background(Circle().fill(.white.opacity(0.16)))
+            Label("End", systemImage: "xmark")
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.primary.opacity(0.12), in: Capsule())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.white)
         .accessibilityLabel("End live session")
     }
 }

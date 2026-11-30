@@ -8,59 +8,30 @@ enum Route: Hashable {
     case chat(Data)
 }
 
-/// Everyone in the group, on a map and in a list.
+/// Everyone in the group: a map with the group on it, then each friend.
 struct HomeView: View {
     @EnvironmentObject var engine: MeshEngine
-    @EnvironmentObject var liveActivity: LiveActivityController
     @State private var sharing = false
-    @State private var editingProfile = false
-    @State private var confirmLeave = false
     @State private var camera: MapCameraPosition = .userLocation(fallback: .automatic)
     @State private var path = NavigationPath()
 
     var body: some View {
         NavigationStack(path: $path) {
-            Group {
-                if engine.peers.isEmpty {
-                    emptyState
-                } else {
-                    everyone
-                }
-            }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { StatusDots() }
-                ToolbarItem(placement: .principal) {
-                    Button { sharing = true } label: {
-                        HStack(spacing: 6) {
-                            Circle().fill(Rainbow.angular).frame(width: 10, height: 10)
-                            Text(engine.group?.code ?? "")
-                                .font(.headline.monospacedDigit())
-                                .tracking(2)
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        map
+                        if engine.peers.isEmpty {
+                            emptyState
+                        } else {
+                            friends(now: context.date)
                         }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Group code \(engine.group?.code ?? ""). Invite friends")
                 }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    NavigationLink(value: Route.chats) {
-                        Image(systemName: "bubble.left.and.bubble.right")
-                            .overlay(alignment: .topTrailing) {
-                                UnreadBadge(count: engine.totalUnread).offset(x: 10, y: -8)
-                            }
-                    }
-                    .accessibilityLabel("Chat, \(engine.totalUnread) unread")
-                    Menu {
-                        Button { sharing = true } label: { Label("Invite friends", systemImage: "qrcode") }
-                        Button { editingProfile = true } label: { Label("Edit profile", systemImage: "person.crop.circle") }
-                        Button(role: .destructive) { confirmLeave = true } label: {
-                            Label("Leave group", systemImage: "rectangle.portrait.and.arrow.right")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                    }
-                }
+                .ignoresSafeArea(edges: .top)
+                .background(Color(.systemGroupedBackground))
             }
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .finder(let id): FinderView(memberID: id)
@@ -73,91 +44,108 @@ struct HomeView: View {
                     ShareGroupView()
                         .toolbar { Button("Done") { sharing = false } }
                 }
-                .presentationDetents([.large])
-            }
-            .sheet(isPresented: $editingProfile) {
-                EditProfileView()
             }
             .onChange(of: engine.finderRequest, initial: true) { _, id in
                 guard let id else { return }
                 engine.finderRequest = nil
                 sharing = false
-                editingProfile = false
                 path = NavigationPath([Route.finder(id)])
             }
-            .confirmationDialog("Leave this group?", isPresented: $confirmLeave, titleVisibility: .visible) {
-                Button("Leave group", role: .destructive) { engine.leaveGroup() }
-            } message: {
-                Text("You'll stop sharing your location with this group.")
+        }
+    }
+
+    private var map: some View {
+        Map(position: $camera) {
+            UserAnnotation()
+            ForEach(engine.peers) { peer in
+                if let lat = peer.record.latitude, let lon = peer.record.longitude {
+                    Annotation(peer.record.name, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon)) {
+                        AvatarBubble(avatar: peer.record.avatar, size: 38)
+                            .shadow(color: .black.opacity(0.25), radius: 5, y: 2)
+                    }
+                }
             }
         }
+        .mapStyle(.standard(emphasis: .muted, pointsOfInterest: .excludingAll))
+        .mapControls { }
+        .frame(height: 380)
+        .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 36, bottomTrailingRadius: 36, style: .continuous))
+        .overlay(alignment: .top) {
+            HStack {
+                StatusDots()
+                    .padding(.horizontal, 14)
+                    .frame(height: 40)
+                    .glassEffect(.regular, in: Capsule())
+                Spacer()
+                Button { sharing = true } label: {
+                    HStack(spacing: 8) {
+                        Circle().fill(Rainbow.angular).frame(width: 10, height: 10)
+                        Text(engine.group?.code ?? "")
+                            .font(.headline.monospacedDigit())
+                            .tracking(2)
+                        Image(systemName: "qrcode").font(.subheadline)
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 40)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: Capsule())
+                .accessibilityLabel("Group code \(engine.group?.code ?? ""). Invite friends")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 60)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            Button {
+                withAnimation(.smooth) { camera = .userLocation(fallback: .automatic) }
+            } label: {
+                Image(systemName: "location.fill")
+                    .font(.headline)
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: Circle())
+            .padding(16)
+            .accessibilityLabel("Show me")
+        }
+    }
+
+    private func friends(now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(engine.peers.count == 1 ? "1 friend" : "\(engine.peers.count) friends")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+            ForEach(engine.peersByDistance(now: now)) { peer in
+                NavigationLink(value: Route.finder(peer.id)) {
+                    PeerRow(peer: peer,
+                            proximity: engine.proximity(to: peer, now: now),
+                            height: engine.heightDifference(to: peer),
+                            now: now)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 20)
+        .padding(.bottom, 120)
     }
 
     private var emptyState: some View {
-        ScrollView {
-            VStack(spacing: 10) {
-                RainbowRings()
-                    .frame(width: 92, height: 92)
-                    .padding(.top, 32)
-                Text("Waiting for friends")
-                    .font(.title2.bold())
-                    .padding(.top, 8)
-                Text("They'll show up here once they join and are nearby or online.")
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 32)
-                ShareGroupView()
-            }
+        VStack(spacing: 10) {
+            Text("Waiting for friends")
+                .font(.title2.bold())
+                .padding(.top, 28)
+            Text("They'll show up here once they join and are nearby or online.")
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+            ShareGroupView()
         }
-    }
-
-    private var everyone: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            List {
-                Section {
-                    Map(position: $camera) {
-                        UserAnnotation()
-                        ForEach(engine.peers) { peer in
-                            if let lat = peer.record.latitude, let lon = peer.record.longitude {
-                                Annotation(peer.record.name, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon)) {
-                                    AvatarBubble(avatar: peer.record.avatar, size: 36)
-                                        .shadow(color: .black.opacity(0.2), radius: 4, y: 2)
-                                }
-                            }
-                        }
-                    }
-                    .mapStyle(.standard(emphasis: .muted, pointsOfInterest: .excludingAll))
-                    .mapControls { }
-                    .frame(height: 240)
-                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-
-                    LiveSessionRow()
-                        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 4, trailing: 16))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                }
-
-                Section {
-                    ForEach(engine.peers) { peer in
-                        NavigationLink(value: Route.finder(peer.id)) {
-                            PeerRow(peer: peer,
-                                    proximity: engine.proximity(to: peer, now: context.date),
-                                    height: engine.heightDifference(to: peer),
-                                    now: context.date)
-                        }
-                        .listRowSeparator(.hidden)
-                    }
-                } header: {
-                    Text("\(engine.peers.count) friend\(engine.peers.count == 1 ? "" : "s")")
-                        .font(.footnote.weight(.semibold))
-                        .textCase(nil)
-                }
-            }
-            .listStyle(.plain)
-        }
+        .padding(.bottom, 100)
     }
 }
 
@@ -192,6 +180,7 @@ struct PeerRow: View {
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 6) {
                 Text(proximity.map { ($0.source == .bluetooth ? "~" : "") + Geo.format(meters: $0.meters) } ?? "—")
+                    .foregroundStyle(.primary)
                     .font(.system(.title3, design: .rounded).weight(.bold).monospacedDigit())
                 ClosenessBar(meters: proximity?.meters, height: 4)
                     .frame(width: 56)
@@ -277,44 +266,3 @@ struct EditProfileView: View {
     }
 }
 
-/// Starts or ends the Live Activity session: your nearest friends on the
-/// Lock Screen and in the Dynamic Island when you leave the app.
-struct LiveSessionRow: View {
-    @EnvironmentObject var liveActivity: LiveActivityController
-
-    var body: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle().fill(Color.primary.opacity(0.06))
-                Image(systemName: "dot.radiowaves.left.and.right")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(liveActivity.status == .live ? AnyShapeStyle(Rainbow.diagonal) : AnyShapeStyle(.secondary))
-                    .symbolEffect(.variableColor.iterative, isActive: liveActivity.status == .live)
-            }
-            .frame(width: 40, height: 40)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Live session").font(.subheadline.weight(.semibold))
-                Text(detail).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Toggle("Live session", isOn: Binding(
-                get: { liveActivity.enabled },
-                set: { liveActivity.setEnabled($0) }
-            ))
-            .labelsHidden()
-        }
-        .padding(12)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-    }
-
-    private var detail: String {
-        switch liveActivity.status {
-        case .live: "Nearest friends on your Lock Screen"
-        case .waiting: "Starts when a friend shows up"
-        case .disabled: "Turn on Live Activities in Settings"
-        case .failed(let reason): reason
-        case .off: "Keep your nearest friends on the Lock Screen"
-        }
-    }
-}

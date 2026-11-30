@@ -32,6 +32,15 @@ final class Database {
                 pending   INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS messages_ts ON messages (ts);
+            CREATE TABLE IF NOT EXISTS public_messages (
+                id        BLOB PRIMARY KEY,
+                sender    BLOB NOT NULL,
+                recipient BLOB,
+                ts        INTEGER NOT NULL,
+                body      TEXT NOT NULL,
+                sealed    BLOB,
+                pending   INTEGER NOT NULL DEFAULT 0
+            );
             """)
     }
 
@@ -97,27 +106,30 @@ final class Database {
 
     // MARK: Messages
 
-    func saveMessage(_ m: ChatMessage, sealed: Data?) {
-        run("INSERT OR REPLACE INTO messages (id, sender, recipient, ts, body, sealed, pending) VALUES (?, ?, ?, ?, ?, ?, ?)", [
+    /// Group chat lives in `messages`, public-mode chat in `public_messages`.
+    enum MessageTable: String { case group = "messages", publicMode = "public_messages" }
+
+    func saveMessage(_ m: ChatMessage, sealed: Data?, in table: MessageTable = .group) {
+        run("INSERT OR REPLACE INTO \(table.rawValue) (id, sender, recipient, ts, body, sealed, pending) VALUES (?, ?, ?, ?, ?, ?, ?)", [
             .blob(m.id), .blob(m.from), m.to.map { .blob($0) } ?? .null, .int(Int64(m.timestamp)),
             .text(m.text), sealed.map { .blob($0) } ?? .null, .int(m.pending ? (m.sentNearby ? 2 : 1) : 0),
         ])
     }
 
     /// Handed to a nearby phone; still waiting for the server.
-    func markNearby(_ id: Data) {
-        run("UPDATE messages SET pending = 2 WHERE id = ? AND pending = 1", [.blob(id)])
+    func markNearby(_ id: Data, in table: MessageTable = .group) {
+        run("UPDATE \(table.rawValue) SET pending = 2 WHERE id = ? AND pending = 1", [.blob(id)])
     }
 
-    func markSent(_ id: Data) {
-        run("UPDATE messages SET pending = 0, sealed = NULL WHERE id = ?", [.blob(id)])
+    func markSent(_ id: Data, in table: MessageTable = .group) {
+        run("UPDATE \(table.rawValue) SET pending = 0, sealed = NULL WHERE id = ?", [.blob(id)])
     }
 
     /// The newest `limit` messages, oldest first, plus the sealed bytes of
     /// any still waiting to be sent.
-    func loadMessages(limit: Int = 2000) -> [(ChatMessage, Data?)] {
+    func loadMessages(limit: Int = 2000, from table: MessageTable = .group) -> [(ChatMessage, Data?)] {
         var stmt: OpaquePointer?
-        let sql = "SELECT id, sender, recipient, ts, body, sealed, pending FROM messages ORDER BY ts DESC, rowid DESC LIMIT ?"
+        let sql = "SELECT id, sender, recipient, ts, body, sealed, pending FROM \(table.rawValue) ORDER BY ts DESC, rowid DESC LIMIT ?"
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
         defer { sqlite3_finalize(stmt) }
         bind(stmt, [.int(Int64(limit))])

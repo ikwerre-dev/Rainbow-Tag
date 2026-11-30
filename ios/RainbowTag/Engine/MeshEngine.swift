@@ -46,6 +46,8 @@ final class MeshEngine: ObservableObject {
     private let server = ServerSync()
     private let uwb = UWBService()
     private let motion = MotionService()
+    /// Strangers nearby, only while you've turned it on.
+    let publicMode: PublicMode
     private var chatPrivateKey: Curve25519.KeyAgreement.PrivateKey
     /// Messages we couldn't open yet: a direct message can arrive before
     /// the sender's record with their chat key.
@@ -68,6 +70,7 @@ final class MeshEngine: ObservableObject {
 
     init(db: Database = Database()) {
         self.db = db
+        publicMode = PublicMode(db: db)
         group = db.get(TagGroup.self, "group")
         profile = db.get(Profile.self, "profile")
         memberID = db.get(Data.self, "memberID") ?? Data.random(8)
@@ -96,6 +99,11 @@ final class MeshEngine: ObservableObject {
         refresh()
 
         UIDevice.current.isBatteryMonitoringEnabled = true
+        publicMode.currentProfile = { [weak self] in self?.profile }
+        publicMode.currentLocation = { [weak self] in self?.myLocation }
+        publicMode.relayOverBluetooth = { [weak self] id, payload in
+            self?.rememberForMesh(id: id, sealed: payload, hops: 0, fromServer: false, isPublic: true)
+        }
         ble.delegate = self
         location.onLocation = { [weak self] loc in
             guard let self else { return }
@@ -233,6 +241,7 @@ final class MeshEngine: ObservableObject {
     }
 
     private func tick() {
+        publicMode.tick()
         publishOwn()
         registerIfNeeded()
         ble.tick()
@@ -350,6 +359,17 @@ final class MeshEngine: ObservableObject {
 
     var uwbSupported: Bool { UWBService.isSupported }
 
+    /// Friends sorted nearest first; those without a distance last.
+    func peersByDistance(now: Date = Date()) -> [Peer] {
+        peers.sorted { (proximity(to: $0, now: now)?.meters ?? .infinity) < (proximity(to: $1, now: now)?.meters ?? .infinity) }
+    }
+
+    /// For the live session pill: "Ada", "42 m".
+    var nearestFriend: (name: String, distance: String)? {
+        guard let peer = peersByDistance().first, let p = proximity(to: peer) else { return nil }
+        return (peer.record.name, (p.source == .bluetooth ? "~" : "") + Geo.format(meters: p.meters))
+    }
+
     /// How far above (positive) or below us they are, in metres, when both
     /// heights are good enough to say.
     func heightDifference(to peer: Peer) -> Double? {
@@ -393,6 +413,7 @@ extension MeshEngine: BLETransportDelegate {
     }
 
     func ble(rssi: Int, from device: UUID) {
+        publicMode.bluetooth(rssi: rssi, from: device)
         guard let member = deviceToMember[device] else { return }
         table.update(member) {
             $0.rssi = rssi
@@ -556,13 +577,16 @@ struct MeshChat {
     var hops: UInt8
     var at: Date
     var fromServer = false
+    /// A public-mode DM rather than group chat.
+    var isPublic = false
     /// Phones that gave it to us or already have it from us.
     var known: Set<UUID> = []
 }
 
 extension MeshEngine {
-    fileprivate func rememberForMesh(id: Data, sealed: Data, hops: UInt8, fromServer: Bool, from device: UUID? = nil) {
-        var entry = meshChat[id] ?? MeshChat(sealed: sealed, hops: hops, at: Date())
+    fileprivate func rememberForMesh(id: Data, sealed: Data, hops: UInt8, fromServer: Bool,
+                                     from device: UUID? = nil, isPublic: Bool = false) {
+        var entry = meshChat[id] ?? MeshChat(sealed: sealed, hops: hops, at: Date(), isPublic: isPublic)
         entry.hops = min(entry.hops, hops)
         entry.fromServer = entry.fromServer || fromServer
         if let device { entry.known.insert(device) }
@@ -581,18 +605,25 @@ extension MeshEngine {
     func bleChatFrames(for device: UUID, maxLength: Int) -> [Data] {
         guard let group else { return [] }
         let cutoff = Date().addingTimeInterval(-MeshChat.maxAge)
+        let publicOn = publicMode.on
         let due = meshChat
             .filter { $0.value.hops < Frame.maxHops && $0.value.at > cutoff && !$0.value.known.contains(device) }
+            .filter { !$0.value.isPublic || publicOn }
             .sorted { $0.value.at > $1.value.at }
             .prefix(MeshChat.maxPerSync)
 
         var out: [Data] = []
         for (id, entry) in due {
             let frames = ChatFrame.split(id: id, sealed: entry.sealed, hops: entry.hops + 1,
-                                         groupTag: group.keys.tag, maxLength: maxLength)
+                                         groupTag: entry.isPublic ? PublicCardFrame.tag : group.keys.tag,
+                                         maxLength: maxLength)
             guard !frames.isEmpty else { continue }
             out += frames.map(\.bytes)
             meshChat[id]?.known.insert(device)
+            if entry.isPublic {
+                publicMode.markNearby(id)
+                continue
+            }
             // Our own message, still waiting for the server: say it got out.
             if let i = messages.firstIndex(where: { $0.id == id }), messages[i].pending, !messages[i].sentNearby {
                 messages[i].sentNearby = true
@@ -603,6 +634,14 @@ extension MeshEngine {
     }
 
     func ble(receivedChat frame: ChatFrame, from device: UUID) {
+        if frame.groupTag == PublicCardFrame.tag {
+            guard publicMode.on, frame.hops <= Frame.maxHops,
+                  let (id, payload, hops) = chatAssembler.add(frame) else { return }
+            let known = meshChat[id] != nil
+            rememberForMesh(id: id, sealed: payload, hops: hops, fromServer: false, from: device, isPublic: true)
+            if !known { publicMode.receive(id: id, payload: payload, fromServer: false) }
+            return
+        }
         guard let group, frame.groupTag == group.keys.tag, frame.hops <= Frame.maxHops,
               let (id, sealed, hops) = chatAssembler.add(frame) else { return }
         let known = meshChat[id] != nil
@@ -612,5 +651,17 @@ extension MeshEngine {
         // Bridge: whatever we hear nearby goes up to the server too. It
         // drops duplicates, so this is safe even if it already has it.
         server.sendChat(id: id, sealed: sealed)
+    }
+}
+
+// MARK: - Public mode over Bluetooth
+
+extension MeshEngine {
+    func blePublicCard() -> Data? {
+        publicMode.card.map(PublicCardFrame.bytes)
+    }
+
+    func ble(receivedPublicCard card: PublicCard, from device: UUID) {
+        publicMode.heard(card, device: device, rssi: nil)
     }
 }

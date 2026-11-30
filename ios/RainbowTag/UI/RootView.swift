@@ -12,7 +12,7 @@ struct RootView: View {
     var body: some View {
         Group {
             if engine.isReady {
-                HomeView()
+                MainTabs()
             } else if engine.group == nil {
                 NavigationStack(path: $path) {
                     WelcomeView(

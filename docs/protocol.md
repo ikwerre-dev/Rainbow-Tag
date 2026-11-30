@@ -113,6 +113,92 @@ duplicates. A receiver tries the group key, then the direct-message key of
 each member who published a chatKey, and drops the message if none opens it
 or the messageID inside differs from the one outside.
 
+## Public mode
+
+Off by default. When a member turns it on, Rainbow Tag users outside their
+group who also have public mode on can see them nearby and send them direct
+messages. Turning it off stops all of it straight away.
+
+### Identity
+
+A phone in public mode has a public X25519 key pair, separate from any
+group, kept until the user resets it. `publicID` = first 8 bytes of
+`SHA-256(public key)`.
+
+### Card
+
+What others see. Plaintext (it is meant to be public), little-endian:
+
+| Field | Type | Notes |
+|---|---|---|
+| version | u8 | `1` |
+| publicKey | 32 bytes | X25519 |
+| timestamp | u32 | unix seconds |
+| lat | i32 | degrees × 1e7, **rounded to 0.001° (about 100 m)**; `INT32_MIN` = hidden |
+| lon | i32 | same rounding |
+| avatar | u8 | |
+| nameLength | u8 | ≤ 20 |
+| name | bytes | UTF-8 |
+| bioLength | u8 | ≤ 60 |
+| bio | bytes | UTF-8, e.g. "Here for the DJ" |
+
+A card older than 3 minutes is dropped.
+
+### Public direct messages
+
+The same plaintext layout as chat messages, with `from` and `to` set to
+publicIDs (never all zero). Key:
+
+`publicKey = HKDF(ikm = X25519(my private key, their public key), salt = "rainbowtag-public",
+info = "rainbowtag-public-dm-v1" ‖ lower publicID ‖ higher publicID)`
+
+Sealed as chat messages are (`nonce ‖ ciphertext ‖ tag`, aad = messageID),
+then prefixed with the sender's public key, so a receiver can open it even
+if the sender has walked out of range:
+
+`publicDM = sender publicKey (32) ‖ nonce (12) ‖ ciphertext ‖ tag (16)`
+
+A receiver checks that `to` is its own publicID and `from` is the publicID of
+the prefixed key (`SHA-256(key)[:8]`).
+
+### Over Bluetooth
+
+- Card frame: `0xF3 ‖ card`. Sent on every sync by phones in public mode,
+  never relayed, so "nearby" means within Bluetooth range; the signal
+  strength gives a rough distance.
+- Public DMs ride chat frames (`0xF2`) with `groupTag` = `00 00 00 00`,
+  carrying the `publicDM` bytes, relayed between phones in public mode like
+  group chat. They are not bridged to the server by relays (the recipient
+  isn't visible to them); the sender sends over both paths itself.
+
+### Over the internet
+
+WebSocket `GET /v1/public` (no token). JSON text frames:
+
+```jsonc
+// client → server, on connect and every 30 s while public mode is on:
+// your card and the geohash cells you want to see (precision 5, ~5 km;
+// your own cell and its 8 neighbours)
+{"type": "hello", "card": "<base64>", "cell": "s14b2", "watch": ["s14b2", "…"]}
+// server → client: cards in the watched cells, seen in the last 3 minutes;
+// all of them after a hello, then each new or updated card in those cells
+{"type": "cards", "cards": [{"c": "<base64 card>", "t": 1764520000000}]}
+
+// client → server: a public DM, to a publicID in hex
+{"type": "dm", "to": "0011223344556677", "i": "<messageID hex>", "d": "<base64 publicDM>"}
+// server → client: DMs addressed to the publicID of the card in your last
+// hello, kept 48 h and sent on hello, then as they arrive; also echoes your
+// own sent DM back as a delivery receipt
+{"type": "dms", "messages": [{"i": "…", "d": "…", "t": 1764520000000}]}
+
+// client → server: stop being visible (also happens on disconnect)
+{"type": "bye"}
+```
+
+The server sees the card (meant to be public) and who messages whom by
+publicID, but not message contents. Rate limits: 1 hello per 5 s, 5 DMs per
+second (bursts of 10), cards ≤ 200 bytes, `publicDM` ≤ 1100 bytes.
+
 ## Bluetooth
 
 | | UUID |

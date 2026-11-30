@@ -83,7 +83,6 @@ struct ConversationView: View {
     let conversation: Data
 
     @State private var draft = ""
-    @FocusState private var typing: Bool
 
     private var isGroup: Bool { conversation == ChatMessage.everyone }
     private var peer: Peer? { engine.peer(conversation) }
@@ -165,57 +164,17 @@ struct ConversationView: View {
         .padding(.horizontal, 30)
     }
 
-    private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && engine.canMessage(conversation)
-    }
-
     private var composer: some View {
-        VStack(spacing: 6) {
-            if !engine.canMessage(conversation) {
-                Text("Waiting for their phone before you can message them privately.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("Message", text: $draft, axis: .vertical)
-                    .lineLimit(1...5)
-                    .focused($typing)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                    .onSubmit(send)
-
-                Button(action: send) {
-                    Image(systemName: "arrow.up")
-                        .font(.body.weight(.bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
-                        .background {
-                            if canSend {
-                                Circle().fill(Rainbow.diagonal)
-                            } else {
-                                Circle().fill(Color.secondary.opacity(0.3))
-                            }
-                        }
-                }
-                .disabled(!canSend)
-                .accessibilityLabel("Send")
-            }
+        Composer(draft: $draft, enabled: engine.canMessage(conversation),
+                 note: engine.canMessage(conversation) ? nil : "Waiting for their phone before you can message them privately.") {
+            engine.send(draft, to: isGroup ? nil : conversation)
+            draft = ""
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
-        .padding(.bottom, 8)
-        .background(.bar)
     }
 
-    private func send() {
-        guard canSend else { return }
-        engine.send(draft, to: isGroup ? nil : conversation)
-        draft = ""
-    }
 }
 
-private struct MessageBubble: View {
+struct MessageBubble: View {
     let message: ChatMessage
     let mine: Bool
     /// Shown above the first message of a run in the group chat.
@@ -273,5 +232,56 @@ private struct MessageBubble: View {
             if !mine { Spacer(minLength: 50) }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// The message box: a glass field and a rainbow send button.
+struct Composer: View {
+    @Binding var draft: String
+    var enabled: Bool
+    var note: String?
+    var onSend: () -> Void
+
+    private var canSend: Bool {
+        enabled && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if let note {
+                Text(note)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            GlassEffectContainer(spacing: 10) {
+                HStack(alignment: .bottom, spacing: 10) {
+                    TextField("Message", text: $draft, axis: .vertical)
+                        .lineLimit(1...5)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        .onSubmit { if canSend { onSend() } }
+
+                    Button {
+                        if canSend { onSend() }
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.body.weight(.bold))
+                            .foregroundStyle(canSend ? .white : .secondary)
+                            .frame(width: 44, height: 44)
+                            .background {
+                                if canSend { Circle().fill(Rainbow.diagonal) }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: Circle())
+                    .disabled(!canSend)
+                    .accessibilityLabel("Send")
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 }

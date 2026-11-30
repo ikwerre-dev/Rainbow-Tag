@@ -10,6 +10,7 @@ struct RainbowTagApp: App {
             RootView()
                 .environmentObject(engine)
                 .environmentObject(liveActivity)
+                .environmentObject(engine.publicMode)
                 .task { liveActivity.attach(engine) }
         }
     }

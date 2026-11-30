@@ -8,6 +8,9 @@ protocol BLETransportDelegate: AnyObject {
     /// Chat messages to hand this device, already split to `maxLength`.
     func bleChatFrames(for device: UUID, maxLength: Int) -> [Data]
     func ble(receivedChat frame: ChatFrame, from device: UUID)
+    /// Our public-mode card frame, if public mode is on.
+    func blePublicCard() -> Data?
+    func ble(receivedPublicCard card: PublicCard, from device: UUID)
     func ble(rssi: Int, from device: UUID)
     func ble(poweredOn: Bool)
     /// Central side: our `memberID ‖ token` if we want UWB with this device.
@@ -206,6 +209,7 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
         peripheral.setNotifyValue(true, for: records)
         let maxLength = peripheral.maximumWriteValueLength(for: .withResponse)
         link.writeQueue = (delegate?.bleFramesToSend() ?? []).map(\.bytes).filter { $0.count <= maxLength }
+            + (delegate?.blePublicCard().map { [$0] } ?? []).filter { $0.count <= maxLength }
             + (delegate?.bleChatFrames(for: peripheral.identifier, maxLength: maxLength) ?? [])
         writeNext(link)
     }
@@ -253,6 +257,8 @@ extension BLETransport: CBCentralManagerDelegate, CBPeripheralDelegate {
             }
         } else if characteristic.uuid == Self.recordsUUID, let chat = ChatFrame(bytes: value) {
             delegate?.ble(receivedChat: chat, from: id)
+        } else if characteristic.uuid == Self.recordsUUID, let card = PublicCardFrame.card(from: value) {
+            delegate?.ble(receivedPublicCard: card, from: id)
         } else if characteristic.uuid == Self.uwbUUID {
             delegate?.ble(uwbReply: value, from: id)
             links[id]?.uwbPending = false
@@ -295,6 +301,9 @@ extension BLETransport: CBPeripheralManagerDelegate {
         let maxLength = central.maximumUpdateValueLength
         for frame in delegate?.bleFramesToSend() ?? [] where frame.bytes.count <= maxLength {
             notifyQueue.append((central, frame.bytes))
+        }
+        if let card = delegate?.blePublicCard(), card.count <= maxLength {
+            notifyQueue.append((central, card))
         }
         for data in delegate?.bleChatFrames(for: central.identifier, maxLength: maxLength) ?? [] {
             notifyQueue.append((central, data))
@@ -342,6 +351,8 @@ extension BLETransport: CBPeripheralManagerDelegate {
                 delegate?.ble(received: frame, from: id)
             } else if item.uuid == Self.recordsUUID, let chat = ChatFrame(bytes: item.value) {
                 delegate?.ble(receivedChat: chat, from: id)
+            } else if item.uuid == Self.recordsUUID, let card = PublicCardFrame.card(from: item.value) {
+                delegate?.ble(receivedPublicCard: card, from: id)
             } else if item.uuid == Self.uwbUUID {
                 uwbReplies[id] = delegate?.ble(uwbRequest: item.value, from: id)
             }
