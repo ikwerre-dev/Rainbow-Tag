@@ -134,6 +134,11 @@ final class MeshEngine: ObservableObject {
                 self?.resendPendingMessages()
             }
         }
+        server.onGroupGone = { [weak self] in
+            guard let self, self.group != nil else { return }
+            self.group?.registered = false
+            self.registerIfNeeded()
+        }
         server.onChat = { [weak self] chat in
             for (id, sealed) in chat { self?.rememberForMesh(id: id, sealed: sealed, hops: 0, fromServer: true) }
             self?.receiveChat(chat)
@@ -286,6 +291,7 @@ final class MeshEngine: ObservableObject {
             group?.code = code
             group?.registered = true
             db.set(group, "group")
+            server.retryNow()
         }
     }
 

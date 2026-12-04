@@ -20,6 +20,9 @@ final class ServerSync: NSObject, URLSessionWebSocketDelegate {
     var onConnected: ((Bool) -> Void)?
     /// Chat messages as (messageID, sealed), oldest first.
     var onChat: (([(id: Data, sealed: Data)]) -> Void)?
+    /// The server has no such group, usually because it expired while
+    /// nobody was syncing. Register it again, then call `retryNow()`.
+    var onGroupGone: (() -> Void)?
 
     let baseURL: URL
     private lazy var session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
@@ -217,6 +220,17 @@ final class ServerSync: NSObject, URLSessionWebSocketDelegate {
         task = nil
         setConnected(false)
         scheduleReconnect()
+        if (t.response as? HTTPURLResponse)?.statusCode == 404 {
+            onGroupGone?()
+        }
+    }
+
+    /// Reconnects now instead of waiting for the backoff.
+    func retryNow() {
+        guard group != nil, task == nil else { return }
+        attempt = 0
+        reconnect?.cancel()
+        open()
     }
 
     private func scheduleReconnect() {
